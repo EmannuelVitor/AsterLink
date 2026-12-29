@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod autosync;
+mod chat;
 mod commands;
 mod party;
 mod state;
@@ -66,6 +67,10 @@ fn main() {
             party::party_retry,
             party::party_open,
             party::party_enter,
+            chat::chat_open,
+            chat::chat_send,
+            chat::chat_clear,
+            chat::gif_search,
         ])
         .build(tauri::generate_context!())
         .expect("não foi possível abrir o ASTERLINK")

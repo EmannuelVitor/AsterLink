@@ -2,11 +2,13 @@
 
 pub mod card;
 pub mod catalog;
+pub mod chat;
 pub mod code;
 pub mod detect;
 mod direct;
 pub mod http;
 pub mod install;
+pub mod klipy;
 pub mod launch;
 pub mod link;
 pub mod manager;

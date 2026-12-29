@@ -15,6 +15,14 @@ pub const MAX_FRAME: usize = 32 + 64 * 1024 + 128;
 pub const MAX_PER_MINUTE: u32 = 300;
 pub const ALIVE_EVERY_MS: u64 = 30_000;
 pub const STALE_AFTER_MS: u64 = 90_000;
+/// Uma mensagem de chat espera o amigo no máximo 3 dias no servidor.
+pub const MAIL_TTL_MS: u64 = 3 * 24 * 60 * 60 * 1000;
+/// Mensagens esperando, de um amigo para outro.
+pub const MAX_MAIL: usize = 200;
+/// Cifrada e em base64: cabem 2 000 letras ou o endereço de um GIF, com folga.
+pub const MAX_MAIL_BODY: usize = 16 * 1024;
+/// Quantas o servidor entrega de uma vez; as outras saem depois do `Got`.
+pub const MAIL_BATCH: usize = 50;
 
 pub const CLOSE_REPLACED: u16 = 4001;
 pub const CLOSE_PROTOCOL: u16 = 4002;
@@ -43,6 +51,10 @@ pub enum ClientMsg {
     Signal { to: String, body: String },
     Visible { visible: bool },
     Alive,
+    /// Mensagem de chat, cifrada. Espera o amigo até `MAIL_TTL_MS`.
+    Post { to: String, id: String, body: String },
+    /// Já guardei estas aqui, pode apagar: `(de quem, id)`.
+    Got { letters: Vec<(String, String)> },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -51,6 +63,16 @@ pub enum ServerMsg {
     Reply { seq: u32, reply: Reply },
     View { view: View },
     Signal { from: String, body: String },
+    Mail { letters: Vec<Letter> },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Letter {
+    pub from: String,
+    pub id: String,
+    pub body: String,
+    /// Há quanto tempo estava esperando.
+    pub age_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -70,6 +92,12 @@ pub struct View {
     pub incoming: Vec<ViewPerson>,
     pub outgoing: Vec<String>,
     pub mine: Vec<ViewMine>,
+    /// O servidor sabe guardar mensagens de chat.
+    #[serde(default)]
+    pub chat: bool,
+    /// Chave do Klipy que o dono do servidor configurou. Vazia = sem GIF.
+    #[serde(default)]
+    pub klipy: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

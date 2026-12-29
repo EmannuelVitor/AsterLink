@@ -40,6 +40,7 @@ pub(crate) enum Event {
     View,
     Signal { from: String, body: String },
     Binary(Vec<u8>),
+    Mail(Vec<Letter>),
 }
 
 type Handler = Box<dyn Fn(Event) + Send>;
@@ -362,6 +363,7 @@ fn dispatch(shared: &Shared, text: &str, handler: &Handler) {
             handler(Event::View);
         }
         Ok(ServerMsg::Signal { from, body }) => handler(Event::Signal { from, body }),
+        Ok(ServerMsg::Mail { letters }) => handler(Event::Mail(letters)),
         Err(_) => {}
     }
 }

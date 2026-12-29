@@ -1245,7 +1245,9 @@ function friendsLive(){
   swap(requests,requestRows.length?peopleHeading('Pedidos recebidos',String(requestRows.length)):null,requestRows);
   const rows=[...app.net.friends].sort((a,b)=>Number(b.online)-Number(a.online)||a.name.localeCompare(b.name,'pt-BR')).map(f=>el('article',{class:'person'},portrait(f),
     bio(f,el('p',{class:'presence-state '+(f.online?'here':'away')},f.online?'Online':'Offline'),about(f)),
-    el('div',{class:'people-tools'},pictogram('packs','Modpacks',()=>friendPacks(f),'open-pack',{'data-key':'packs:'+f.id}),
+    el('div',{class:'people-tools'},
+    pictogram('send',f.unread?`Conversar (${f.unread})`:'Conversar',()=>openChat(f),f.unread?'primary':'',{'data-key':'chat:'+f.id}),
+    pictogram('packs','Modpacks',()=>friendPacks(f),'open-pack',{'data-key':'packs:'+f.id}),
     iconAction('more','Opções de '+f.name,options(f),'extra:'+f.id))));
   const hadFriendFocus=friends.contains(document.activeElement);
   swap(friends,peopleHeading('Meus amigos',rows.length+' / 10'),rows.length?rows:el('p',{class:'vacant'},'Adicione um amigo pelo código para compartilhar modpacks.'));
@@ -1591,15 +1593,22 @@ function clock() {
   document.getElementById("clock").textContent = new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
 }
 
+/** Pedidos de amizade mais mensagens não vistas, na aba Amigos. */
+function updateBadge() {
+  const count = app.net.requests.length + app.net.friends.reduce((sum, f) => sum + f.unread, 0);
+  const badge = document.getElementById("badge");
+  badge.hidden = !count;
+  badge.textContent = count;
+}
+
 async function refreshNetwork() {
   if (app.info.network_error) return netLabel();
   const before = app.net.requests.length;
   app.net = await invoke("network");
   const requests = app.net.requests;
-  const badge = document.getElementById("badge");
-  badge.hidden = !requests.length;
-  badge.textContent = requests.length;
   if (app.networkReady && requests.length > before) toast(`${requests.at(-1).name} quer ser seu amigo. Veja em Amigos.`);
+  chatNews();
+  updateBadge();
   app.networkReady = true;
   netLabel();
   if (app.view === "friends") friendsLive();

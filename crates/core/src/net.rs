@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
+mod chat;
 mod party;
 
 pub use crate::server::Status;
@@ -116,6 +117,8 @@ pub struct FriendView {
     pub code: String,
     /// Foto, cor, frase e jogo favorito, como chegaram da última vez.
     pub card: Card,
+    /// Mensagens do chat ainda não vistas.
+    pub unread: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -194,6 +197,8 @@ struct Inner {
     cards: Mutex<HashMap<String, CardTry>>,
     serving: AtomicUsize,
     party: Mutex<party::Parties>,
+    /// Um de cada vez mexe nos históricos de conversa.
+    chats: Mutex<()>,
     on_change: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -241,6 +246,7 @@ impl Node {
             cards: Mutex::default(),
             serving: AtomicUsize::new(0),
             party: Mutex::default(),
+            chats: Mutex::default(),
             on_change: Box::new(on_change),
         });
         let weak: Weak<Inner> = Arc::downgrade(&inner);
@@ -315,6 +321,7 @@ impl Node {
             name: code,
             online: false,
             card: Card::default(),
+            unread: 0,
             id,
         })
     }
@@ -333,6 +340,7 @@ impl Node {
         self.inner.client().request(ClientMsg::Remove {
             friend: id.to_string(),
         })?;
+        self.clear_chat(id)?;
         Ok(())
     }
 
@@ -343,6 +351,7 @@ impl Node {
             name,
             online,
             card: self.friend_card(id),
+            unread: self.unread(id),
         };
         if self.status() == Status::Online {
             let current = self.inner.client().view();
@@ -386,6 +395,7 @@ impl Node {
                 name: code_of(id).unwrap_or_default(),
                 online: false,
                 card: Card::default(),
+                unread: 0,
                 id: id.clone(),
             })
             .collect()
@@ -1326,6 +1336,7 @@ impl Inner {
             }
             Event::Signal { from, body } => self.signal(from, &body),
             Event::Binary(data) => self.frame(&data),
+            Event::Mail(letters) => self.mail(letters),
         }
     }
 }

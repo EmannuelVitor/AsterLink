@@ -1,6 +1,6 @@
 # Servidor do AsterLink
 
-Um Worker da Cloudflare com um Durable Object. Guarda amizades e modpacks cifrados; não consegue ler nomes, listas de mods nem arquivos.
+Um Worker da Cloudflare com um Durable Object. Guarda amizades, modpacks cifrados e, por até 3 dias, as mensagens de chat ainda não entregues; não consegue ler mensagens, nomes, listas de mods nem arquivos.
 
 As regras estão em `crates/hub`; aqui fica só a ligação com a Cloudflare.
 
@@ -59,6 +59,14 @@ npx wrangler secret put CHAVE
 ```
 
 No app de cada amigo, **Ajustes → Perfil e conexão → Endereço do servidor** leva o endereço com a chave no fim: `https://asterlink-server.SUA-CONTA.workers.dev/SUA-CHAVE`.
+
+### GIFs no chat
+
+Opcional. Crie uma chave em [partner.klipy.com](https://partner.klipy.com) (**API Keys**) e guarde no servidor, que a entrega a quem entrar com o convite:
+
+```powershell
+npx wrangler secret put KLIPY_KEY
+```
 
 ### Instalador para os amigos
 

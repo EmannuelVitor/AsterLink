@@ -13,6 +13,7 @@ struct Pc {
     id: String,
     seq: u32,
     view: View,
+    mail: Vec<Letter>,
 }
 
 impl Pc {
@@ -32,6 +33,7 @@ impl Pc {
             id: id.clone(),
             seq: 0,
             view: View::default(),
+            mail: Vec::new(),
         };
         let Reply::Challenge { server_key, nonce } = pc.ask(ClientMsg::Hello { id }) else {
             panic!("sem desafio");
@@ -39,6 +41,10 @@ impl Pc {
         let proof = proof(&pc.secret, &server_key, &nonce).unwrap();
         assert_eq!(pc.ask(ClientMsg::Auth { proof }), Reply::Ok, "autenticação");
         pc
+    }
+
+    fn id_of(secret: [u8; 32]) -> String {
+        public_id(&Secret(secret))
     }
 
     fn ask(&mut self, msg: ClientMsg) -> Reply {
@@ -54,6 +60,7 @@ impl Pc {
             match serde_json::from_str(text.as_str()).expect("resposta ilegível") {
                 ServerMsg::Reply { seq: got, reply } if got == seq => return reply,
                 ServerMsg::View { view } => self.view = view,
+                ServerMsg::Mail { letters } => self.mail.extend(letters),
                 _ => {}
             }
         }
@@ -108,7 +115,26 @@ fn main() {
     println!("publicou e baixou 3 MB");
 
     drop(b);
+    let id = hex_encode(&random_bytes::<16>());
+    // Servidor antigo não tem chat: pula esta parte.
+    if a.view.chat {
+        let post = ClientMsg::Post {
+            to: Pc::id_of(secret_b),
+            id: id.clone(),
+            body: "cifrado".into(),
+        };
+        assert_eq!(a.ask(post), Reply::Ok);
+    }
     let mut b = Pc::login(&url, Secret(secret_b));
+    if a.view.chat {
+        assert_eq!(b.ask(ClientMsg::Alive), Reply::Ok);
+        assert_eq!(b.mail.first().map(|l| &l.id), Some(&id), "a mensagem não chegou");
+        let got = ClientMsg::Got {
+            letters: vec![(a.id.clone(), id)],
+        };
+        assert_eq!(b.ask(got), Reply::Ok);
+        println!("mensagem esperou e chegou; chave do Klipy: {}", !b.view.klipy.is_empty());
+    }
     assert_eq!(b.view.friends[0].slots[0].slot, slot, "perdeu o estado");
     println!("reconectou");
 

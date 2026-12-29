@@ -2,9 +2,10 @@
 //! tudo para as regras de `modlink-hub`. A sessão de cada conexão fica anexada
 //! ao WebSocket, então o objeto pode hibernar.
 
-use modlink_hub::{handle, route, Ctx, Input, Output, Route, Session, Store};
+use modlink_hub::{handle, purge, route, Ctx, Input, Output, Route, Session, Store};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::time::Duration;
 use worker::*;
 
 #[event(fetch)]
@@ -56,10 +57,11 @@ struct Attachment {
 #[durable_object]
 pub struct Hub {
     state: State,
+    env: Env,
 }
 
 impl DurableObject for Hub {
-    fn new(state: State, _env: Env) -> Self {
+    fn new(state: State, env: Env) -> Self {
         state
             .storage()
             .sql()
@@ -68,7 +70,7 @@ impl DurableObject for Hub {
                 None,
             )
             .expect("não deu para criar a tabela");
-        Self { state }
+        Self { state, env }
     }
 
     async fn fetch(&self, _request: Request) -> Result<Response> {
@@ -89,8 +91,8 @@ impl DurableObject for Hub {
         message: WebSocketIncomingMessage,
     ) -> Result<()> {
         match &message {
-            WebSocketIncomingMessage::String(text) => self.run(&ws, Input::Text(text)),
-            WebSocketIncomingMessage::Binary(data) => self.run(&ws, Input::Binary(data)),
+            WebSocketIncomingMessage::String(text) => self.run(&ws, Input::Text(text)).await,
+            WebSocketIncomingMessage::Binary(data) => self.run(&ws, Input::Binary(data)).await,
         }
     }
 
@@ -101,19 +103,34 @@ impl DurableObject for Hub {
         _reason: String,
         _was_clean: bool,
     ) -> Result<()> {
-        self.run(&ws, Input::Closed)?;
+        self.run(&ws, Input::Closed).await?;
         // Responder ao fechamento evita que o outro lado veja um erro.
         let _ = ws.close(Some(1000), None::<&str>);
         Ok(())
     }
 
     async fn websocket_error(&self, ws: WebSocket, _error: Error) -> Result<()> {
-        self.run(&ws, Input::Closed)
+        self.run(&ws, Input::Closed).await
+    }
+
+    /// Apaga as mensagens de chat que passaram de 3 dias, mesmo com ninguém
+    /// conectado.
+    async fn alarm(&self) -> Result<Response> {
+        let mut store = Sql(self.state.storage().sql());
+        if let Some(next) = purge(&mut store, now()) {
+            self.wake_at(next).await?;
+        }
+        Response::ok("")
     }
 }
 
 impl Hub {
-    fn run(&self, ws: &WebSocket, input: Input) -> Result<()> {
+    async fn wake_at(&self, at_ms: u64) -> Result<()> {
+        let wait = Duration::from_millis(at_ms.saturating_sub(now()));
+        self.state.storage().set_alarm(wait).await
+    }
+
+    async fn run(&self, ws: &WebSocket, input: Input<'_>) -> Result<()> {
         let Some(current) = session_of(ws) else {
             let _ = ws.close(Some(1000), None::<&str>);
             return Ok(());
@@ -135,11 +152,15 @@ impl Hub {
 
         let mut store = Sql(self.state.storage().sql());
         let mut random = |bytes: &mut [u8]| fill(bytes);
+        // Opcional: `npx wrangler secret put KLIPY_KEY`.
+        let klipy = self.env.secret("KLIPY_KEY").map(|k| k.to_string());
+        let klipy = klipy.unwrap_or_default();
         let mut context = Ctx {
             store: &mut store,
             sessions: &mut sessions,
             now_ms: now(),
             random: &mut random,
+            klipy: klipy.trim(),
         };
         let outputs = handle(&mut context, conn, input);
 
@@ -148,6 +169,7 @@ impl Hub {
             // Falha só se o soquete já fechou.
             let _ = socket.serialize_attachment(Attachment { session });
         }
+        let mut alarm = None;
         for output in outputs {
             // Um destino que sumiu não impede os outros.
             let _ = match output {
@@ -156,7 +178,17 @@ impl Hub {
                 Output::Close(to, code, reason) => {
                     sockets.get(&to).map(|s| s.close(Some(code), Some(reason)))
                 }
+                Output::Alarm(at) => {
+                    alarm = Some(at);
+                    None
+                }
             };
+        }
+        // Todas vencem no mesmo prazo: um despertador já marcado é mais cedo.
+        if let Some(at) = alarm {
+            if self.state.storage().get_alarm().await?.is_none() {
+                self.wake_at(at).await?;
+            }
         }
         Ok(())
     }

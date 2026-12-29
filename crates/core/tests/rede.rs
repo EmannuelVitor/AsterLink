@@ -4,6 +4,7 @@
 use anyhow::{bail, Result};
 use modlink_core::card::Card;
 use modlink_core::catalog::Catalog;
+use modlink_core::chat::{Content, Gif};
 use modlink_core::http::Fetch;
 use modlink_core::manager::{self, InstallEnv};
 use modlink_core::net::{Config, Node, PackInfo, Status, MAX_FRIENDS};
@@ -1075,4 +1076,145 @@ fn party_so_chama_com_modpack_publicado_e_so_amigo() {
     let estranho = Pc::new(tmp.path(), "estranho", &server);
     assert!(dono.node.invite_to_party(estranho.node.id()).is_err());
     assert!(dono.node.start_party("REPO", "Turma", 42).is_err(), "já está numa");
+}
+
+/* ---------- chat ---------- */
+
+fn words(text: &str) -> Content {
+    Content {
+        text: text.into(),
+        gif: None,
+    }
+}
+
+fn say(from: &Pc, to: &Pc, text: &str) {
+    from.node.send_message(to.node.id(), words(text)).unwrap();
+}
+
+fn texts(of: &Pc, friend: &str) -> Vec<String> {
+    let messages = of.node.conversation(friend);
+    messages.into_iter().map(|m| m.text).collect()
+}
+
+fn unread(of: &Pc, friend: &str) -> u32 {
+    let friends = of.node.friends();
+    friends.iter().find(|f| f.id == friend).unwrap().unread
+}
+
+#[test]
+fn chat_chega_com_o_amigo_desligado_e_sai_do_servidor() {
+    let tmp = tempfile::tempdir().unwrap();
+    let server = TestServer::start(0).unwrap();
+    let (ana, beto) = (
+        Pc::new(tmp.path(), "ana", &server),
+        Pc::new(tmp.path(), "beto", &server),
+    );
+    friends(&ana, &beto);
+    let (ana_id, beto_id) = (ana.node.id().to_string(), beto.node.id().to_string());
+    drop(beto);
+
+    wait_until("o beto sair", || {
+        ana.node.friends().iter().any(|f| f.id == beto_id && !f.online)
+    });
+    assert!(ana.node.chat_ready());
+    ana.node.send_message(&beto_id, words("oi, beto")).unwrap();
+    assert_eq!(server.count("mail:"), 1);
+    assert_eq!(texts(&ana, &beto_id), ["oi, beto"]);
+    assert!(ana.node.conversation(&beto_id)[0].mine);
+
+    let beto = Pc::new(tmp.path(), "beto", &server);
+    wait_until("a mensagem chegar", || texts(&beto, &ana_id) == ["oi, beto"]);
+    wait_until("o servidor apagar", || server.count("mail:") == 0);
+    assert_eq!(unread(&beto, &ana_id), 1);
+    beto.node.mark_read(&ana_id).unwrap();
+    assert_eq!(unread(&beto, &ana_id), 0);
+
+    // Abrir de novo não traz a mensagem outra vez.
+    drop(beto);
+    let beto = Pc::new(tmp.path(), "beto", &server);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(texts(&beto, &ana_id), ["oi, beto"]);
+    assert_eq!(unread(&beto, &ana_id), 0);
+}
+
+#[test]
+fn chat_leva_gif_so_de_endereco_do_klipy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let server = TestServer::start(0).unwrap();
+    server.set_klipy("abc123");
+    let (ana, beto) = (
+        Pc::new(tmp.path(), "ana", &server),
+        Pc::new(tmp.path(), "beto", &server),
+    );
+    friends(&ana, &beto);
+    wait_until("a chave chegar", || {
+        ana.node.klipy_key().as_deref() == Some("abc123")
+    });
+    let gif = |url: &str| Content {
+        text: String::new(),
+        gif: Some(Gif {
+            url: url.into(),
+            preview: String::new(),
+            width: 164,
+            height: 256,
+        }),
+    };
+    let url = "https://static.klipy.com/a/b.webp";
+    ana.node.send_message(beto.node.id(), gif(url)).unwrap();
+    assert!(ana.node.send_message(beto.node.id(), gif("https://mal.com/x.gif")).is_err());
+    wait_until("o GIF chegar", || {
+        let got = beto.node.conversation(ana.node.id());
+        got.len() == 1 && got[0].gif.as_ref().is_some_and(|g| g.url == url)
+    });
+}
+
+#[test]
+fn chat_responde_na_hora_e_mantem_a_ordem() {
+    let tmp = tempfile::tempdir().unwrap();
+    let server = TestServer::start(0).unwrap();
+    let (ana, beto) = (
+        Pc::new(tmp.path(), "ana", &server),
+        Pc::new(tmp.path(), "beto", &server),
+    );
+    friends(&ana, &beto);
+    say(&ana, &beto, "um");
+    wait_until("chegar no beto", || texts(&beto, ana.node.id()) == ["um"]);
+    std::thread::sleep(Duration::from_millis(30));
+    say(&beto, &ana, "dois");
+    wait_until("chegar na ana", || texts(&ana, beto.node.id()) == ["um", "dois"]);
+    assert_eq!(texts(&beto, ana.node.id()), ["um", "dois"]);
+}
+
+#[test]
+fn mensagem_adulterada_nao_entra_e_sai_do_servidor() {
+    let tmp = tempfile::tempdir().unwrap();
+    let server = TestServer::start(0).unwrap();
+    let (ana, beto) = (
+        Pc::new(tmp.path(), "ana", &server),
+        Pc::new(tmp.path(), "beto", &server),
+    );
+    friends(&ana, &beto);
+    let (ana_id, beto_id) = (ana.node.id().to_string(), beto.node.id().to_string());
+    drop(beto);
+    let key = format!("mail:{beto_id}:{ana_id}:{}", "0".repeat(32));
+    server.put(&key, r#"{"at":0,"body":"lixo"}"#);
+
+    let beto = Pc::new(tmp.path(), "beto", &server);
+    wait_until("o servidor apagar", || server.count("mail:") == 0);
+    assert!(beto.node.conversation(&ana_id).is_empty());
+}
+
+#[test]
+fn desfazer_a_amizade_apaga_a_conversa_deste_pc() {
+    let tmp = tempfile::tempdir().unwrap();
+    let server = TestServer::start(0).unwrap();
+    let (ana, beto) = (
+        Pc::new(tmp.path(), "ana", &server),
+        Pc::new(tmp.path(), "beto", &server),
+    );
+    friends(&ana, &beto);
+    say(&ana, &beto, "oi");
+    ana.node.unfriend(beto.node.id()).unwrap();
+    assert!(ana.node.conversation(beto.node.id()).is_empty());
+    assert!(ana.node.send_message(beto.node.id(), words("volta")).is_err());
 }

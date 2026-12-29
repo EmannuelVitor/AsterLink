@@ -95,6 +95,8 @@ pub struct Ctx<'a> {
     pub sessions: &'a mut Vec<Session>,
     pub now_ms: u64,
     pub random: &'a mut dyn FnMut(&mut [u8]),
+    /// Chave do Klipy, entregue a quem entrou. Vazia = sem GIF.
+    pub klipy: &'a str,
 }
 
 pub enum Input<'a> {
@@ -108,6 +110,8 @@ pub enum Output {
     Text(u32, String),
     Binary(u32, Vec<u8>),
     Close(u32, u16, &'static str),
+    /// Acordar neste momento (ms) para apagar mensagens vencidas.
+    Alarm(u64),
 }
 
 /// Pedaço de modpack por linha: bem abaixo dos 8 MB do SQLite da Cloudflare.
@@ -119,12 +123,24 @@ struct Slot {
     parts: usize,
 }
 
+/// Uma mensagem esperando o destinatário: `mail:<para>:<de>:<id>`.
+#[derive(Serialize, Deserialize)]
+struct Held {
+    at: u64,
+    body: String,
+}
+
+fn is_hex(text: &str, len: usize) -> bool {
+    text.len() == len && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 /// Trata o que chegou de uma conexão e diz o que enviar.
 pub fn handle(ctx: &mut Ctx, conn: u32, input: Input) -> Vec<Output> {
     let mut hub = Hub {
         ctx,
         out: Vec::new(),
         dirty: BTreeSet::new(),
+        deliver: false,
     };
     let reply = match input {
         Input::Closed => {
@@ -143,6 +159,10 @@ pub fn handle(ctx: &mut Ctx, conn: u32, input: Input) -> Vec<Output> {
     if let Some((seq, reply)) = reply {
         hub.send(conn, &ServerMsg::Reply { seq, reply });
     }
+    // Depois da resposta: quem acabou de entrar já pode confirmar o que receber.
+    if hub.deliver {
+        hub.deliver_mail(conn);
+    }
     hub.out
 }
 
@@ -151,6 +171,8 @@ struct Hub<'a, 'b> {
     out: Vec<Output>,
     /// Quem precisa receber a visão de novo.
     dirty: BTreeSet<String>,
+    /// Entregar mensagens a quem falou, depois da resposta.
+    deliver: bool,
 }
 
 type Answer = Result<Reply, String>;
@@ -294,6 +316,7 @@ impl Hub<'_, '_> {
         self.session(conn)?.id = Some(id.clone());
         self.presence_changed(&id);
         self.dirty.insert(id.clone());
+        self.deliver = true;
         if !self.exists(&format!("dev:{id}")) {
             let code = code_of(&id).ok()?;
             let saved = self
@@ -337,6 +360,8 @@ impl Hub<'_, '_> {
                 Ok(Reply::Ok)
             }
             ClientMsg::Alive => Ok(Reply::Ok),
+            ClientMsg::Post { to, id, body } => self.post(me, &to, &id, body),
+            ClientMsg::Got { letters } => self.got(me, letters),
             ClientMsg::Hello { .. } | ClientMsg::Auth { .. } => Err("fora de ordem".into()),
         }
     }
@@ -425,6 +450,11 @@ impl Hub<'_, '_> {
             }
             self.ctx.store.delete(&format!("friend:{owner}:{reader}"));
         }
+        for prefix in [format!("mail:{me}:{friend}:"), format!("mail:{friend}:{me}:")] {
+            for (key, _) in self.ctx.store.list(&prefix) {
+                self.ctx.store.delete(&key);
+            }
+        }
         self.forget_requests(me, friend);
         self.dirty.extend([me.to_string(), friend.to_string()]);
         Ok(Reply::Ok)
@@ -440,6 +470,89 @@ impl Hub<'_, '_> {
             }
         }
         Ok(Reply::Ok)
+    }
+
+    fn post(&mut self, me: &str, to: &str, id: &str, body: String) -> Answer {
+        let wrong = body.is_empty() || body.len() > MAX_MAIL_BODY || !is_hex(id, 32);
+        if wrong || !self.exists(&format!("friend:{me}:{to}")) {
+            return Err("mensagem inválida".into());
+        }
+        let now = self.ctx.now_ms;
+        let prefix = format!("mail:{to}:{me}:");
+        let key = format!("{prefix}{id}");
+        let waiting = self.ctx.store.list(&prefix);
+        if waiting.len() >= MAX_MAIL && !waiting.iter().any(|(k, _)| *k == key) {
+            return Err("há mensagens demais esperando essa pessoa".into());
+        }
+        let held = Held {
+            at: now,
+            body: body.clone(),
+        };
+        let held = serde_json::to_string(&held).map_err(|e| e.to_string())?;
+        self.put(&key, &held)?;
+        self.out.push(Output::Alarm(now + MAIL_TTL_MS));
+        // Conectado, mesmo invisível: recebe já. Quem mandou não fica sabendo.
+        let target = self
+            .ctx
+            .sessions
+            .iter()
+            .find(|s| s.id.as_deref() == Some(to))
+            .map(|s| s.conn);
+        if let Some(conn) = target {
+            let letter = Letter {
+                from: me.to_string(),
+                id: id.to_string(),
+                body,
+                age_ms: 0,
+            };
+            self.send(conn, &ServerMsg::Mail { letters: vec![letter] });
+        }
+        Ok(Reply::Ok)
+    }
+
+    /// Apaga o que o destinatário já guardou e manda o próximo lote.
+    fn got(&mut self, me: &str, letters: Vec<(String, String)>) -> Answer {
+        for (from, id) in letters.into_iter().take(MAIL_BATCH) {
+            if !is_hex(&from, 64) || !is_hex(&id, 32) {
+                continue;
+            }
+            // Só as minhas: a chave começa por quem está confirmando.
+            let key = format!("mail:{me}:{from}:{id}");
+            if self.exists(&key) {
+                self.ctx.store.delete(&key);
+                self.deliver = true;
+            }
+        }
+        Ok(Reply::Ok)
+    }
+
+    fn deliver_mail(&mut self, conn: u32) {
+        let Some(me) = self.session(conn).and_then(|s| s.id.clone()) else {
+            return;
+        };
+        let now = self.ctx.now_ms;
+        let prefix = format!("mail:{me}:");
+        let mut letters = Vec::new();
+        for (key, value) in self.ctx.store.list(&prefix) {
+            let held: Option<Held> = serde_json::from_str(&value).ok();
+            let fresh = held.filter(|h| now.saturating_sub(h.at) < MAIL_TTL_MS);
+            let (Some(held), Some((from, id))) = (fresh, key[prefix.len()..].split_once(':'))
+            else {
+                self.ctx.store.delete(&key);
+                continue;
+            };
+            if letters.len() < MAIL_BATCH {
+                letters.push(Letter {
+                    from: from.to_string(),
+                    id: id.to_string(),
+                    body: held.body,
+                    age_ms: now.saturating_sub(held.at),
+                });
+            }
+        }
+        if !letters.is_empty() {
+            self.send(conn, &ServerMsg::Mail { letters });
+        }
     }
 
     fn slot(&self, owner: &str, slot: &str) -> Option<Slot> {
@@ -668,6 +781,8 @@ impl Hub<'_, '_> {
             })
             .collect();
         View {
+            chat: true,
+            klipy: self.ctx.klipy.to_string(),
             friends,
             incoming,
             outgoing: self.ids(&format!("out:{me}:")),
@@ -693,6 +808,20 @@ impl Hub<'_, '_> {
             }
         }
     }
+}
+
+/// Apaga o que passou de 3 dias. Devolve quando vence a próxima mensagem.
+pub fn purge(store: &mut dyn Store, now_ms: u64) -> Option<u64> {
+    let mut next: Option<u64> = None;
+    for (key, value) in store.list("mail:") {
+        let expires = serde_json::from_str::<Held>(&value).map_or(0, |h| h.at + MAIL_TTL_MS);
+        if expires <= now_ms {
+            store.delete(&key);
+        } else {
+            next = Some(next.map_or(expires, |n| n.min(expires)));
+        }
+    }
+    next
 }
 
 fn part_key(owner: &str, slot: &str, generation: u64, n: usize) -> String {

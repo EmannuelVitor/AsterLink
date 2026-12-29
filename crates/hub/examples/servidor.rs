@@ -9,6 +9,8 @@ fn main() -> std::io::Result<()> {
         .and_then(|p| p.parse().ok())
         .unwrap_or(8787);
     let server = TestServer::start(port)?;
+    // Como o segredo do Worker, para testar os GIFs.
+    server.set_klipy(&std::env::var("KLIPY_KEY").unwrap_or_default());
     println!("servidor de teste em {}", server.url());
     loop {
         std::thread::park();

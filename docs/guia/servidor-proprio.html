@@ -31,7 +31,7 @@
   <p>Leva uns 15 minutos, uma vez só, e apenas uma pessoa do grupo precisa fazer. É de graça, usando o plano gratuito da Cloudflare.</p>
 </header>
 
-<p>O servidor guarda quem é amigo de quem e a última versão de cada modpack compartilhado. Nomes, listas de mods, configurações e arquivos vão cifrados: quem cuida do servidor não consegue lê-los. O servidor é <b>seu</b> e só entra quem tiver a chave que você criar.</p>
+<p>O servidor guarda quem é amigo de quem, a última versão de cada modpack compartilhado e as mensagens do chat que ainda não chegaram (no máximo por 3 dias). Mensagens, nomes, listas de mods, configurações e arquivos vão cifrados: quem cuida do servidor não consegue lê-los. O servidor é <b>seu</b> e só entra quem tiver a chave que você criar.</p>
 
 <section>
 <h2><span>1</span>O que você precisa</h2>
@@ -101,6 +101,33 @@
 </section>
 
 <section>
+<h2>Chat entre amigos</h2>
+<p>Não há nada para configurar: na aba <b>Amigos</b>, clique em <b>Conversar</b>. Precisa do app na versão 0.3.0 ou mais nova, nos dois PCs.</p>
+<p><b>Continua de graça porque o servidor não armazena conversas.</b> A mensagem, já cifrada no PC de quem escreveu, só espera até o amigo recebê-la, e aí é apagada. Se ele não abrir o app em <b>3 dias</b>, ela é apagada do mesmo jeito. O histórico fica apenas no PC de cada um, com o botão <b>Apagar conversa</b>.</p>
+<p>O plano gratuito aguenta milhares de mensagens por dia, muito mais do que um grupo de até 10 amigos usa. Cada um pode deixar até 200 mensagens esperando por amigo, com até 2 000 letras cada.</p>
+</section>
+
+<section>
+<h2>Opcional: GIFs no chat (chave do Klipy)</h2>
+<p>Os GIFs vêm do Klipy, que pede uma chave gratuita. <b>Só o dono do servidor cria a chave</b>: ela fica guardada no servidor e os amigos não precisam fazer nada. Sem ela, o chat funciona só com texto.</p>
+<ul>
+  <li>Entre em <code>https://partner.klipy.com</code> e crie a sua conta.</li>
+  <li>Abra <b>API Keys</b>, crie a sua plataforma (dê um nome, como <code>ASTERLINK da turma</code>) e copie a chave.</li>
+  <li>Na pasta do servidor, abra o terminal (passo 3), rode o comando abaixo e, quando ele pedir o valor, cole a chave e aperte Enter:</li>
+</ul>
+<pre>npx.cmd wrangler@4 secret put KLIPY_KEY</pre>
+<p>Em instantes o botão <b>GIF</b> aparece no chat. Se não aparecer, feche e abra o app.</p>
+<p>A chave nova começa em modo de teste: <b>100 buscas por hora</b>, somando o grupo todo. Se faltar, peça acesso <i>Production</i> no mesmo painel.</p>
+<p class="nota">Quem tem o convite do seu servidor recebe a chave junto, então não mande o convite a estranhos. Não poste a chave em lugar público. Ao buscar ou abrir um GIF, o Klipy vê o endereço IP da pessoa e o que ela pesquisou; quem não quiser, desliga <b>Mostrar GIFs</b> no chat.</p>
+</section>
+
+<section>
+<h2>Já tinha um servidor? Atualize para ter o chat</h2>
+<p>Baixe o <b>AsterLink-servidor.zip</b> novo, extraia, abra o terminal na pasta (passo 3) e publique de novo. Amizades, modpacks e a chave de convite continuam como estavam.</p>
+<pre>npx.cmd wrangler@4 deploy</pre>
+</section>
+
+<section>
 <h2>Opcional: seus amigos baixarem o instalador do seu servidor</h2>
 <p>Coloque o <code>AsterLink-instalar.exe</code> dentro da pasta <code>publico</code>, rode de novo <code>npx.cmd wrangler@4 deploy</code> e mande o link:</p>
 <pre>https://asterlink-server.SEU-NOME.workers.dev/baixar/SUA-CHAVE</pre>
@@ -116,6 +143,10 @@
   <tr><td>“não deu para falar com o servidor”</td><td>Confira a internet e o endereço. Se acabou de publicar, espere alguns minutos.</td></tr>
   <tr><td>“use um endereço que comece com https://”</td><td>Confira se o endereço começa com <code>https://</code> e não tem espaços.</td></tr>
   <tr><td>“o servidor atingiu o limite de hoje”</td><td>O plano gratuito zera o limite diário às 21h (horário de Brasília).</td></tr>
+  <tr><td>“o servidor de vocês precisa ser atualizado” no chat</td><td>Publique o servidor de novo (veja <i>Já tinha um servidor?</i>).</td></tr>
+  <tr><td>O botão GIF não aparece</td><td>Falta a chave do Klipy no servidor, ou o app ainda não reconectou. Feche e abra.</td></tr>
+  <tr><td>“o Klipy atingiu o limite desta hora”</td><td>Espere a próxima hora ou peça acesso <i>Production</i>.</td></tr>
+  <tr><td>“o Klipy recusou a busca”</td><td>A chave está errada: rode de novo o comando <code>secret put KLIPY_KEY</code>.</td></tr>
 </table>
 </section>
 

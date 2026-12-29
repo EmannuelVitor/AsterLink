@@ -1,6 +1,6 @@
 {
   "productName": "ASTERLINK",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "identifier": "br.asterlink.app",
   "build": { "frontendDist": "../ui" },
   "app": {

@@ -26,6 +26,7 @@ struct Shared {
     sessions: Vec<Session>,
     peers: HashMap<u32, Sender<Command>>,
     next: u32,
+    klipy: String,
 }
 
 pub struct TestServer {
@@ -71,6 +72,16 @@ impl TestServer {
         let _ = Store::put(&mut self.shared.lock().unwrap().store, key, value);
     }
 
+    /// Como o segredo `KLIPY_KEY` do Worker.
+    pub fn set_klipy(&self, key: &str) {
+        self.shared.lock().unwrap().klipy = key.to_string();
+    }
+
+    /// Quantas entradas o servidor guarda com esse começo.
+    pub fn count(&self, prefix: &str) -> usize {
+        self.shared.lock().unwrap().store.list(prefix).len()
+    }
+
     pub fn drop_connections(&self) {
         for peer in self.shared.lock().unwrap().peers.values() {
             let _ = peer.send(Command::Drop);
@@ -97,6 +108,7 @@ fn process(state: &Mutex<Shared>, conn: u32, input: Input, started: Instant) {
         store,
         sessions,
         peers,
+        klipy,
         ..
     } = &mut *shared;
     let mut random = |bytes: &mut [u8]| {
@@ -107,12 +119,15 @@ fn process(state: &Mutex<Shared>, conn: u32, input: Input, started: Instant) {
         sessions,
         now_ms: started.elapsed().as_millis() as u64,
         random: &mut random,
+        klipy,
     };
     for output in handle(&mut ctx, conn, input) {
         let (target, command) = match output {
             Output::Text(c, text) => (c, Command::Send(Message::text(text))),
             Output::Binary(c, data) => (c, Command::Send(Message::binary(data))),
             Output::Close(c, code, reason) => (c, Command::Close(code, reason)),
+            // O servidor de teste não dorme: apaga quando alguém fala com ele.
+            Output::Alarm(_) => continue,
         };
         if let Some(peer) = peers.get(&target) {
             let _ = peer.send(command);

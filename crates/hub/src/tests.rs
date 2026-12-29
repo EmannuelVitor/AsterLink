@@ -6,6 +6,7 @@ struct Hub {
     now: u64,
     next: u32,
     seed: u8,
+    klipy: String,
     /// Tudo o que o servidor mandou e ainda não foi conferido.
     log: Vec<Output>,
 }
@@ -28,6 +29,7 @@ impl Hub {
             now: 1_000,
             next: 0,
             seed: 100,
+            klipy: String::new(),
             log: Vec::new(),
         }
     }
@@ -43,6 +45,7 @@ impl Hub {
             sessions: &mut self.sessions,
             now_ms: self.now,
             random: &mut random,
+            klipy: &self.klipy,
         };
         let out = handle(&mut ctx, conn, input);
         self.log.extend(out.clone());
@@ -517,4 +520,220 @@ fn so_entra_com_a_chave() {
     assert_eq!(route("/ws", None), Route::Unconfigured);
     assert_eq!(route("/ws/qualquer", Some("")), Route::Unconfigured);
     assert_eq!(route("/ws/curta", Some("curta")), Route::Unconfigured);
+}
+
+/* ---------- chat ---------- */
+
+fn letter(n: usize) -> String {
+    format!("{n:032x}")
+}
+
+impl Hub {
+    fn post(&mut self, from: &Pc, to: &Pc, n: usize) -> Reply {
+        let msg = ClientMsg::Post {
+            to: to.id.clone(),
+            id: letter(n),
+            body: format!("cifrado-{n}"),
+        };
+        self.send(from.conn, msg)
+    }
+
+    /// As mensagens entregues a essa conexão desde `since`.
+    fn mail(&self, pc: &Pc, since: usize) -> Vec<Letter> {
+        self.log[since..]
+            .iter()
+            .filter_map(|o| match o {
+                Output::Text(c, t) if *c == pc.conn => match serde_json::from_str(t).unwrap() {
+                    ServerMsg::Mail { letters } => Some(letters),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    }
+
+    fn got(&mut self, pc: &Pc, letters: &[Letter]) {
+        let letters = letters.iter().map(|l| (l.from.clone(), l.id.clone()));
+        let msg = ClientMsg::Got {
+            letters: letters.collect(),
+        };
+        assert_eq!(self.send(pc.conn, msg), Reply::Ok);
+    }
+
+    fn held(&self) -> usize {
+        self.store.list("mail:").len()
+    }
+
+    fn offline(&mut self, n: u8) -> Pc {
+        let pc = self.login(n);
+        self.input(pc.conn, Input::Closed);
+        pc
+    }
+}
+
+#[test]
+fn mensagem_espera_o_amigo_e_some_quando_ele_confirma() {
+    let mut hub = Hub::new();
+    let (a, b) = (hub.login(1), hub.login(2));
+    hub.friends(&a, &b);
+    hub.input(b.conn, Input::Closed);
+    assert_eq!(hub.post(&a, &b, 1), Reply::Ok);
+    assert_eq!(hub.held(), 1);
+
+    hub.now += 5_000;
+    let since = hub.log.len();
+    let b = hub.login(2);
+    let letters = hub.mail(&b, since);
+    assert_eq!(
+        letters,
+        [Letter {
+            from: a.id.clone(),
+            id: letter(1),
+            body: "cifrado-1".into(),
+            age_ms: 5_000,
+        }]
+    );
+    hub.got(&b, &letters);
+    assert_eq!(hub.held(), 0, "entregue e confirmada: o servidor apaga");
+
+    hub.input(b.conn, Input::Closed);
+    let since = hub.log.len();
+    let b = hub.login(2);
+    assert!(hub.mail(&b, since).is_empty());
+}
+
+#[test]
+fn quem_esta_conectado_recebe_na_hora_mesmo_invisivel() {
+    let mut hub = Hub::new();
+    let (a, b) = (hub.login(1), hub.login(2));
+    hub.friends(&a, &b);
+    hub.send(b.conn, ClientMsg::Visible { visible: false });
+    let since = hub.log.len();
+    assert_eq!(hub.post(&a, &b, 1), Reply::Ok);
+    assert_eq!(hub.mail(&b, since).len(), 1);
+    let alarm = Output::Alarm(hub.now + MAIL_TTL_MS);
+    assert!(hub.log[since..].contains(&alarm), "marcou a hora de apagar");
+}
+
+#[test]
+fn mensagem_so_entre_amigos_e_ninguem_apaga_a_dos_outros() {
+    let mut hub = Hub::new();
+    let (a, b, c) = (hub.login(1), hub.login(2), hub.login(3));
+    hub.friends(&a, &b);
+    error(hub.post(&c, &b, 1));
+    assert_eq!(hub.post(&a, &b, 2), Reply::Ok);
+    let msg = ClientMsg::Got {
+        letters: vec![(a.id.clone(), letter(2))],
+    };
+    hub.send(c.conn, msg);
+    assert_eq!(hub.held(), 1);
+}
+
+#[test]
+fn mensagem_nao_passa_de_3_dias() {
+    let mut hub = Hub::new();
+    let a = hub.login(1);
+    let b = hub.login(2);
+    hub.friends(&a, &b);
+    hub.input(b.conn, Input::Closed);
+    let first = hub.now;
+    assert_eq!(hub.post(&a, &b, 1), Reply::Ok);
+    hub.now += 1_000;
+    assert_eq!(hub.post(&a, &b, 2), Reply::Ok);
+
+    assert_eq!(
+        purge(&mut hub.store, first + MAIL_TTL_MS),
+        Some(first + 1_000 + MAIL_TTL_MS),
+        "o despertador apaga a vencida e marca a próxima"
+    );
+    assert_eq!(hub.held(), 1);
+
+    hub.now = first + 1_000 + MAIL_TTL_MS;
+    let since = hub.log.len();
+    let b = hub.login(2);
+    assert!(hub.mail(&b, since).is_empty());
+    assert_eq!(hub.held(), 0);
+    assert_eq!(purge(&mut hub.store, hub.now), None);
+}
+
+#[test]
+fn caixa_cheia_e_mensagem_grande_demais() {
+    let mut hub = Hub::new();
+    let a = hub.login(1);
+    let b = hub.offline(2);
+    let b = {
+        let back = hub.login(2);
+        hub.friends(&a, &back);
+        hub.input(back.conn, Input::Closed);
+        b
+    };
+    for n in 0..MAX_MAIL {
+        assert_eq!(hub.post(&a, &b, n), Reply::Ok, "{n}");
+    }
+    error(hub.post(&a, &b, MAX_MAIL));
+    hub.now += 60_000;
+    hub.input(a.conn, Input::Text(r#"{"seq":0,"msg":{"t":"alive"}}"#));
+    for (id, body) in [
+        ("curto".to_string(), "x".to_string()),
+        (letter(900), String::new()),
+        (letter(901), "x".repeat(MAX_MAIL_BODY + 1)),
+    ] {
+        let msg = ClientMsg::Post {
+            to: b.id.clone(),
+            id,
+            body,
+        };
+        error(hub.send(a.conn, msg));
+    }
+    assert_eq!(hub.held(), MAX_MAIL);
+}
+
+#[test]
+fn mensagens_acumuladas_saem_em_lotes() {
+    let mut hub = Hub::new();
+    let (a, b) = (hub.login(1), hub.login(2));
+    hub.friends(&a, &b);
+    hub.input(b.conn, Input::Closed);
+    for n in 0..MAIL_BATCH * 2 + 20 {
+        assert_eq!(hub.post(&a, &b, n), Reply::Ok);
+    }
+    let mut since = hub.log.len();
+    let b = hub.login(2);
+    let mut sizes = Vec::new();
+    loop {
+        let letters = hub.mail(&b, since);
+        if letters.is_empty() {
+            break;
+        }
+        sizes.push(letters.len());
+        since = hub.log.len();
+        hub.got(&b, &letters);
+    }
+    assert_eq!(sizes, [MAIL_BATCH, MAIL_BATCH, 20]);
+    assert_eq!(hub.held(), 0);
+}
+
+#[test]
+fn desfazer_a_amizade_apaga_as_mensagens() {
+    let mut hub = Hub::new();
+    let (a, b) = (hub.login(1), hub.login(2));
+    hub.friends(&a, &b);
+    hub.post(&a, &b, 1);
+    hub.post(&b, &a, 2);
+    let msg = ClientMsg::Remove {
+        friend: b.id.clone(),
+    };
+    assert_eq!(hub.send(a.conn, msg), Reply::Ok);
+    assert_eq!(hub.held(), 0);
+}
+
+#[test]
+fn a_visao_diz_que_ha_chat_e_leva_a_chave_do_klipy() {
+    let mut hub = Hub::new();
+    let a = hub.login(1);
+    assert!(hub.view(&a).chat && hub.view(&a).klipy.is_empty());
+    hub.klipy = "abc123".into();
+    let b = hub.login(2);
+    assert_eq!(hub.view(&b).klipy, "abc123");
 }

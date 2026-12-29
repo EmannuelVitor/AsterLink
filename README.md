@@ -46,6 +46,12 @@ Para entrar sozinho na sua sala, o app pergunta à Steam instalada onde você es
 
 Se nada disso funcionar, o anfitrião escreve o código da sala e ele aparece para todos.
 
+### Chat
+
+Em **Amigos → Conversar**. A mensagem sai cifrada do seu PC e, se o amigo estiver fora, espera no servidor por até **3 dias**; depois de entregue (ou vencido o prazo) é apagada. O histórico fica só no PC de cada um.
+
+Os GIFs vêm do Klipy. O dono do servidor cria uma chave gratuita em [partner.klipy.com](https://partner.klipy.com) e a guarda nele (`npx wrangler secret put KLIPY_KEY`); o passo a passo está no [guia do servidor](docs/guia/ASTERLINK-servidor-proprio.pdf). Sem chave, o chat é só texto.
+
 ### Perfil
 
 Em **Ajustes → Perfil e conexão** você escolhe uma foto sua, a cor do cartão, uma frase e o jogo favorito. Os amigos veem na aba **Amigos**; sem foto, aparece a primeira letra do nome.
@@ -63,7 +69,7 @@ Enquanto o amigo estiver fora, o resto do modpack entra e o que falta chega depo
 
 ### O que o servidor vê
 
-Quem é amigo de quem, quem está online, o tamanho e o horário do que passa. Nomes, listas de mods, configurações e arquivos vão cifrados com chaves que só os amigos têm, e o código de amizade vem da chave de cada PC, então o servidor não consegue trocar uma pessoa por outra sem o app perceber.
+Quem é amigo de quem, quem está online, o tamanho e o horário do que passa (inclusive de quem para quem vai cada mensagem). Mensagens, nomes, listas de mods, configurações e arquivos vão cifrados com chaves que só os amigos têm, e o código de amizade vem da chave de cada PC, então o servidor não consegue trocar uma pessoa por outra sem o app perceber.
 
 A identidade fica em `%APPDATA%\AsterLink\identity.key`. Ela não passa para um segundo PC: se abrir nos dois, só um fica conectado.
 
