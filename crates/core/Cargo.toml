@@ -1,0 +1,31 @@
+[package]
+name = "modlink-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+flate2 = "1"
+if-addrs = "0.13"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+sha2 = "0.10"
+snow = "0.10"
+kcp = "0.6"
+modlink-proto = { path = "../proto" }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
+socket2 = "0.6"
+ureq = "2"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.55"
+
+[dev-dependencies]
+modlink-hub = { path = "../hub", features = ["native"] }
+tempfile = "3"
+zip = { version = "2", default-features = false, features = ["deflate"] }

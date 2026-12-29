@@ -1,0 +1,843 @@
+//! Dois PCs simulados, ligados pelo servidor de teste (as mesmas regras do
+//! Worker) rodando em 127.0.0.1.
+
+use anyhow::{bail, Result};
+use modlink_core::catalog::Catalog;
+use modlink_core::http::Fetch;
+use modlink_core::manager::{self, InstallEnv};
+use modlink_core::net::{Config, Node, PackInfo, Status, MAX_FRIENDS};
+use modlink_core::profile::Profile;
+use modlink_core::store::{Index, Want};
+use modlink_core::sync::{Follow, Report};
+use modlink_hub::native::TestServer;
+use std::fs;
+use std::io::{Cursor, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const CATALOG: &str = r#"{"games":{"repo":{"r2modman":[{
+  "meta":{"displayName":"R.E.P.O."},"settingsIdentifier":"REPO",
+  "packageIndex":"https://test/index","packageLoader":"bepinex",
+  "installRules":[
+    {"route":"BepInEx/plugins","defaultFileExtensions":[".dll"],"trackingMethod":"subdir","subRoutes":[],"isDefaultLocation":true},
+    {"route":"BepInEx/config","defaultFileExtensions":[],"trackingMethod":"none","subRoutes":[]}
+  ]}]}},"modloaderPackages":[]}"#;
+
+fn zip_of(files: &[(&str, &str)]) -> Vec<u8> {
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, body) in files {
+        writer
+            .start_file(*name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(body.as_bytes()).unwrap();
+    }
+    writer.finish().unwrap().into_inner()
+}
+
+/// O zip de um mod "da Thunderstore": o conteúdo diz a versão.
+fn store_zip(name: &str, version: &str) -> Vec<u8> {
+    zip_of(&[("plugins/mod.dll", &format!("{name} {version}"))])
+}
+
+/// Thunderstore de mentira, contando quantos arquivos foram baixados dela.
+#[derive(Default)]
+struct Store {
+    downloads: AtomicUsize,
+    offline: AtomicBool,
+}
+
+impl Fetch for Store {
+    fn get(&self, url: &str) -> Result<Vec<u8>> {
+        if self.offline.load(Ordering::SeqCst) {
+            bail!("sem internet");
+        }
+        self.downloads.fetch_add(1, Ordering::SeqCst);
+        let mut parts = url.rsplit('/');
+        let (version, name) = (parts.next().unwrap(), parts.next().unwrap());
+        Ok(store_zip(name, version))
+    }
+}
+
+fn index() -> Arc<Index> {
+    let packages: Vec<_> = ["A-Um", "B-Dois", "C-Tres"]
+        .iter()
+        .map(|full| {
+            let (owner, name) = full.split_once('-').unwrap();
+            let versions: Vec<_> = ["2.0.0", "1.0.0"]
+                .iter()
+                .map(|v| {
+                    serde_json::json!({
+                        "version_number": v,
+                        "download_url": format!("https://test/{full}/{v}"),
+                        "file_size": store_zip(full, v).len(),
+                    })
+                })
+                .collect();
+            serde_json::json!({"full_name": full, "name": name, "owner": owner, "versions": versions})
+        })
+        .collect();
+    let mut index = Index::default();
+    index
+        .add_chunk(&serde_json::to_string(&packages).unwrap())
+        .unwrap();
+    Arc::new(index)
+}
+
+struct Pc {
+    node: Node,
+    data: PathBuf,
+    catalog: Catalog,
+    store: Store,
+}
+
+fn config(data: &Path, name: &str, server: &str) -> Config {
+    Config {
+        data: data.to_path_buf(),
+        name: name.into(),
+        server: server.into(),
+        stun: Vec::new(),
+        direct: false,
+    }
+}
+
+impl Pc {
+    /// Liga o PC e espera o servidor aceitá-lo.
+    fn new(root: &Path, name: &str, server: &TestServer) -> Pc {
+        let data = root.join(name);
+        Pc::start(config(&data, name, &server.url()))
+    }
+
+    /// Manda arquivos direto, com um STUN de mentira neste PC.
+    fn direct(root: &Path, name: &str, server: &TestServer) -> Pc {
+        let data = root.join(name);
+        Pc::start(Config {
+            stun: vec![fake_stun()],
+            direct: true,
+            ..config(&data, name, &server.url())
+        })
+    }
+
+    fn start(config: Config) -> Pc {
+        let data = config.data.clone();
+        let node = Node::start(config, || {}).unwrap();
+        wait_until("conectar", || node.status() == Status::Online);
+        Pc {
+            node,
+            data,
+            catalog: Catalog::parse(CATALOG).unwrap(),
+            store: Store::default(),
+        }
+    }
+
+    fn env(&self) -> InstallEnv<'_> {
+        InstallEnv {
+            catalog: &self.catalog,
+            game: self.catalog.game("REPO").unwrap(),
+            fetch: &self.store,
+            cache: self.data.join("cache"),
+        }
+    }
+
+    fn open(&self, profile: &str) -> Profile {
+        Profile::open(&self.data, "REPO", profile).unwrap()
+    }
+
+    fn install(&self, profile: &str, name: &str, version: &str) {
+        let want = [Want {
+            full_name: name.into(),
+            version: Some(version.into()),
+        }];
+        manager::install(&self.env(), &index(), &mut self.open(profile), &want, &|_, _, _| {})
+            .unwrap();
+    }
+
+    /// Liga o compartilhamento (se preciso) e manda a versão atual ao servidor.
+    fn publish(&self, profile: &str) {
+        self.node.set_shared("REPO", profile, true).unwrap();
+        assert_eq!(self.node.publish_changed(&|_| false), []);
+    }
+
+    /// Segue o primeiro modpack que o dono publicou.
+    fn follow(&self, owner: &Pc, trust: bool) -> String {
+        wait_until("o modpack aparecer", || !self.packs(owner).is_empty());
+        let pack = self.packs(owner).remove(0);
+        self.node
+            .follow(owner.node.id(), &pack.slot, trust, trust)
+            .unwrap()
+    }
+
+    fn packs(&self, owner: &Pc) -> Vec<PackInfo> {
+        self.node.remote_packs(owner.node.id()).unwrap_or_default()
+    }
+
+    fn sync(&self, profile: &str) -> Result<Option<Report>> {
+        self.node
+            .sync(&self.env(), profile, &|_| Some(index()), &|_, _, _| {})
+    }
+
+    /// Espera a mudança do dono chegar e aplica.
+    fn pull(&self, profile: &str) -> Report {
+        let current = Follow::load(&self.open(profile)).unwrap().revision;
+        wait_until("a versão nova chegar", || {
+            let follow = Follow::load(&self.open(profile)).unwrap();
+            self.node
+                .remote_packs(&follow.owner)
+                .is_ok_and(|p| p.iter().any(|p| p.slot == follow.slot && p.revision != current))
+        });
+        self.sync(profile).unwrap().unwrap()
+    }
+
+    fn dll(&self, profile: &str, name: &str) -> Option<String> {
+        fs::read_to_string(
+            self.open(profile)
+                .dir
+                .join(format!("BepInEx/plugins/{name}/mod.dll")),
+        )
+        .ok()
+    }
+
+    fn code(&self) -> String {
+        self.node.my_code()
+    }
+}
+
+fn wait_until(what: &str, ready: impl Fn() -> bool) {
+    let started = Instant::now();
+    while !ready() {
+        assert!(started.elapsed() < Duration::from_secs(10), "{what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// `a` pede, `b` aceita.
+fn friends(a: &Pc, b: &Pc) {
+    let asked = a.node.add_code(&b.code()).unwrap();
+    wait_until("o pedido chegar", || {
+        b.node.requests().iter().any(|r| r.id == a.node.id())
+    });
+    let request = b.node.requests().remove(0);
+    assert_eq!(asked.code, request.code, "os dois veem o mesmo código");
+    b.node.answer(&request.id, true).unwrap();
+    wait_until("virarem amigos", || {
+        a.node.friends().iter().any(|f| f.id == b.node.id())
+    });
+}
+
+fn online(of: &Pc, friend: &Pc) -> bool {
+    of.node
+        .friends()
+        .iter()
+        .any(|f| f.id == friend.node.id() && f.online)
+}
+
+#[test]
+fn pedido_chega_mesmo_com_o_outro_offline() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let beto = Pc::new(tmp.path(), "beto", &server);
+    let code = beto.code();
+    drop(beto);
+    let ana = Pc::new(tmp.path(), "ana", &server);
+    ana.node.add_code(&code).unwrap();
+    assert_eq!(ana.node.outgoing().len(), 1);
+
+    let beto = Pc::new(tmp.path(), "beto", &server);
+    wait_until("o pedido chegar", || !beto.node.requests().is_empty());
+    assert_eq!(beto.node.requests()[0].name, "ana");
+}
+
+#[test]
+fn aceite_deixa_os_dois_amigos_com_nome_e_codigo() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (ana, beto) = (
+        Pc::new(tmp.path(), "ana", &server),
+        Pc::new(tmp.path(), "beto", &server),
+    );
+    assert!(ana.node.add_code(&ana.code()).is_err(), "o próprio código");
+    assert!(ana.node.add_code("isso não é um código").is_err());
+    assert!(ana.node.add_code("0000-0000-0000").is_err());
+    friends(&ana, &beto);
+    wait_until("os dois online", || {
+        online(&ana, &beto) && online(&beto, &ana)
+    });
+    let (a, b) = (ana.node.friends().remove(0), beto.node.friends().remove(0));
+    assert_eq!((a.name.as_str(), b.name.as_str()), ("beto", "ana"));
+    assert_eq!(a.code, b.code);
+    assert!(ana.node.outgoing().is_empty() && beto.node.requests().is_empty());
+
+    beto.node.set_name("Beto Novo");
+    wait_until("o nome novo chegar", || {
+        ana.node.friends()[0].name == "Beto Novo"
+    });
+    beto.node.unfriend(ana.node.id()).unwrap();
+    wait_until("sumir da lista", || ana.node.friends().is_empty());
+}
+
+#[test]
+fn codigo_trocado_pelo_servidor_e_recusado() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (ana, beto, intruso) = (
+        Pc::new(tmp.path(), "ana", &server),
+        Pc::new(tmp.path(), "beto", &server),
+        Pc::new(tmp.path(), "intruso", &server),
+    );
+    server.put(&format!("code:{}", beto.code()), intruso.node.id());
+    let error = ana.node.add_code(&beto.code()).unwrap_err();
+    assert!(error.to_string().contains("pessoa errada"), "{error}");
+    assert!(intruso.node.requests().is_empty());
+}
+
+#[test]
+fn presenca_acompanha_abrir_fechar_e_invisivel() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (ana, beto) = (
+        Pc::new(tmp.path(), "ana", &server),
+        Pc::new(tmp.path(), "beto", &server),
+    );
+    friends(&ana, &beto);
+    wait_until("online", || online(&ana, &beto));
+    beto.node.set_visible(false);
+    wait_until("invisível", || !online(&ana, &beto));
+    beto.node.set_visible(true);
+    wait_until("visível de novo", || online(&ana, &beto));
+    drop(beto);
+    wait_until("fechou o app", || !ana.node.friends()[0].online);
+}
+
+#[test]
+fn reconecta_depois_de_cair() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (ana, beto) = (
+        Pc::new(tmp.path(), "ana", &server),
+        Pc::new(tmp.path(), "beto", &server),
+    );
+    friends(&ana, &beto);
+    server.drop_connections();
+    wait_until("perceber a queda", || ana.node.status() != Status::Online);
+    // Sem servidor, o amigo continua na lista.
+    assert_eq!(ana.node.friends()[0].name, "beto");
+    assert!(!ana.node.friends()[0].online);
+    wait_until("voltar", || online(&ana, &beto) && online(&beto, &ana));
+}
+
+#[test]
+fn copia_da_identidade_nao_fica_brigando() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let ana = Pc::new(tmp.path(), "ana", &server);
+    let copy = tmp.path().join("copia");
+    fs::create_dir_all(&copy).unwrap();
+    fs::copy(ana.data.join("identity.key"), copy.join("identity.key")).unwrap();
+    let other = Pc::new(tmp.path(), "copia", &server);
+    wait_until("o antigo parar", || ana.node.status() == Status::Replaced);
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(ana.node.status(), Status::Replaced);
+    assert_eq!(other.node.status(), Status::Online);
+}
+
+#[test]
+fn sem_servidor_nao_quebra() {
+    let tmp = tempfile::tempdir().unwrap();
+    let node = Node::start(config(tmp.path(), "a", ""), || {}).unwrap();
+    assert_eq!(node.status(), Status::Unset);
+    assert!(node.friends().is_empty());
+    assert_eq!(node.my_code().len(), 14);
+    let error = node.add_code("0000-0000-0000").unwrap_err();
+    assert!(error.to_string().contains("sem conexão"), "{error}");
+
+    node.set_server("http://127.0.0.1:1").unwrap();
+    wait_until("falhar", || matches!(node.status(), Status::Failed(_)));
+    // Fora deste PC, só com https.
+    assert!(node.set_server("http://exemplo.com").is_err());
+    assert!(node.set_server("ftp://x").is_err());
+    node.set_server("").unwrap();
+    wait_until("desligar", || node.status() == Status::Unset);
+}
+
+#[test]
+fn decimo_primeiro_amigo_e_recusado() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let host = Pc::new(tmp.path(), "host", &server);
+    let others: Vec<Pc> = (0..=MAX_FRIENDS)
+        .map(|i| Pc::new(tmp.path(), &format!("pc{i}"), &server))
+        .collect();
+    for (i, other) in others.iter().enumerate().take(MAX_FRIENDS) {
+        friends(other, &host);
+        assert_eq!(host.node.friends().len(), i + 1);
+    }
+    let extra = &others[MAX_FRIENDS];
+    extra.node.add_code(&host.code()).unwrap();
+    wait_until("o pedido chegar", || !host.node.requests().is_empty());
+    assert!(host.node.answer(extra.node.id(), true).is_err());
+    assert_eq!(host.node.friends().len(), MAX_FRIENDS);
+}
+
+/// Dois amigos, o dono já com um perfil "Turma" de um mod.
+fn owner_and_friend(server: &TestServer, root: &Path) -> (Pc, Pc) {
+    let (dono, amigo) = (Pc::new(root, "dono", server), Pc::new(root, "amigo", server));
+    friends(&amigo, &dono);
+    Profile::create(&dono.data, "REPO", "Turma").unwrap();
+    dono.install("Turma", "A-Um", "1.0.0");
+    (dono, amigo)
+}
+
+fn local_mod(pc: &Pc) {
+    let zip = zip_of(&[
+        ("manifest.json", r#"{"name":"Caseiro","version_number":"1.0.0"}"#),
+        ("mod.dll", "feito em casa"),
+    ]);
+    manager::install_local(&pc.env(), &mut pc.open("Turma"), &zip).unwrap();
+}
+
+#[test]
+fn segue_com_o_dono_offline() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo) = owner_and_friend(&server, tmp.path());
+    dono.publish("Turma");
+    wait_until("o modpack aparecer", || !amigo.packs(&dono).is_empty());
+    let id = dono.node.id().to_string();
+    drop(dono);
+    wait_until("o dono sair", || !amigo.node.friends()[0].online);
+
+    let pack = amigo.node.remote_packs(&id).unwrap().remove(0);
+    assert_eq!((pack.profile.as_str(), pack.mods), ("Turma", 1));
+    let name = amigo.node.follow(&id, &pack.slot, false, false).unwrap();
+    assert_eq!(name, "Turma (de dono)");
+    let report = amigo.sync(&name).unwrap().unwrap();
+    assert_eq!(report.added, ["A-Um"]);
+    assert_eq!(report.from_store, 1);
+    assert_eq!(amigo.dll(&name, "A-Um").unwrap(), "A-Um 1.0.0");
+}
+
+#[test]
+fn espelha_cada_mudanca() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo) = owner_and_friend(&server, tmp.path());
+    dono.install("Turma", "B-Dois", "2.0.0");
+    let config = dono.open("Turma").dir.join("BepInEx/config/jogo.cfg");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, "vida = 100").unwrap();
+    dono.publish("Turma");
+
+    let name = amigo.follow(&dono, false);
+    let first = amigo.sync(&name).unwrap().unwrap();
+    assert_eq!(first.added.len(), 2);
+    assert!(amigo.sync(&name).unwrap().is_none(), "sem mudanças, não faz nada");
+
+    // Dono sobe uma versão, desce outra, desliga, adiciona e muda a config.
+    dono.install("Turma", "A-Um", "2.0.0");
+    dono.install("Turma", "B-Dois", "1.0.0");
+    dono.install("Turma", "C-Tres", "1.0.0");
+    manager::set_enabled(&mut dono.open("Turma"), "C-Tres", false).unwrap();
+    fs::write(&config, "vida = 500").unwrap();
+    dono.publish("Turma");
+
+    let second = amigo.pull(&name);
+    assert_eq!(second.added, ["C-Tres"]);
+    assert_eq!(second.changed, ["A-Um", "B-Dois"]);
+    assert_eq!(second.configs, 1);
+    assert_eq!(amigo.dll(&name, "A-Um").unwrap(), "A-Um 2.0.0");
+    assert_eq!(amigo.dll(&name, "B-Dois").unwrap(), "B-Dois 1.0.0");
+    assert!(amigo.dll(&name, "C-Tres").is_none(), "desligado como no dono");
+    let copy = amigo.open(&name).dir.join("BepInEx/config/jogo.cfg");
+    assert_eq!(fs::read_to_string(&copy).unwrap(), "vida = 500");
+
+    manager::uninstall(&mut dono.open("Turma"), "B-Dois").unwrap();
+    dono.publish("Turma");
+    assert_eq!(amigo.pull(&name).removed, ["B-Dois"]);
+}
+
+#[test]
+fn mod_local_fica_pendente_ou_e_ignorado() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo) = owner_and_friend(&server, tmp.path());
+    local_mod(&dono);
+    dono.publish("Turma");
+
+    dono.node.set_visible(false);
+    wait_until("parecer offline", || !amigo.node.friends()[0].online);
+
+    let name = amigo.follow(&dono, true);
+    let report = amigo.sync(&name).unwrap().unwrap();
+    assert_eq!(report.pending, ["Local-Caseiro"]);
+    assert_eq!(amigo.dll(&name, "A-Um").unwrap(), "A-Um 1.0.0", "o resto entra");
+    assert!(
+        amigo.sync(&name).unwrap().is_none(),
+        "com o dono fora, não baixa o modpack de novo à toa"
+    );
+    dono.node.set_visible(true);
+    wait_until("o dono voltar", || amigo.node.friends()[0].online);
+    let report = amigo.sync(&name).unwrap().unwrap();
+    assert!(report.pending.is_empty(), "{report:?}");
+
+    let name = amigo.follow(&dono, false);
+    let report = amigo.sync(&name).unwrap().unwrap();
+    assert_eq!(report.skipped, ["Local-Caseiro"]);
+    assert!(report.pending.is_empty());
+    assert!(amigo.sync(&name).unwrap().is_none());
+}
+
+#[test]
+fn amigo_novo_le_depois_que_o_dono_abre() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dono = Pc::new(tmp.path(), "dono", &server);
+    Profile::create(&dono.data, "REPO", "Turma").unwrap();
+    dono.publish("Turma");
+    let amigo = Pc::new(tmp.path(), "amigo", &server);
+    friends(&amigo, &dono);
+    assert!(amigo.packs(&dono).is_empty(), "ainda sem a chave");
+    assert_eq!(dono.node.publish_changed(&|_| false), []);
+    wait_until("o modpack aparecer", || amigo.packs(&dono).len() == 1);
+}
+
+#[test]
+fn versao_antiga_reenviada_e_recusada() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo) = owner_and_friend(&server, tmp.path());
+    dono.publish("Turma");
+    let name = amigo.follow(&dono, false);
+    amigo.sync(&name).unwrap().unwrap();
+
+    let profile = amigo.open(&name);
+    let mut follow = Follow::load(&profile).unwrap();
+    follow.generation += 10;
+    follow.save(&profile).unwrap();
+    let error = amigo.sync(&name).unwrap_err();
+    assert!(error.to_string().contains("antiga"), "{error}");
+}
+
+#[test]
+fn amigo_removido_perde_o_acesso_e_mantem_o_perfil() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo) = owner_and_friend(&server, tmp.path());
+    dono.publish("Turma");
+    let name = amigo.follow(&dono, false);
+    amigo.sync(&name).unwrap().unwrap();
+
+    dono.node.unfriend(amigo.node.id()).unwrap();
+    wait_until("perder o amigo", || amigo.node.friends().is_empty());
+    let error = amigo.sync(&name).unwrap_err();
+    assert!(error.to_string().contains("amigos"), "{error}");
+    assert_eq!(amigo.dll(&name, "A-Um").unwrap(), "A-Um 1.0.0");
+}
+
+#[test]
+fn parou_de_compartilhar() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo) = owner_and_friend(&server, tmp.path());
+    dono.publish("Turma");
+    let name = amigo.follow(&dono, false);
+    amigo.sync(&name).unwrap().unwrap();
+    assert!(dono.node.is_shared("REPO", "Turma"));
+
+    dono.node.set_shared("REPO", "Turma", false).unwrap();
+    assert_eq!(dono.node.publish_changed(&|_| false), []);
+    wait_until("sumir", || amigo.packs(&dono).is_empty());
+    let error = amigo.sync(&name).unwrap_err();
+    assert!(error.to_string().contains("parou de compartilhar"), "{error}");
+}
+
+#[test]
+fn grande_demais_avisa_e_nao_publica() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo) = owner_and_friend(&server, tmp.path());
+    let mut profile = dono.open("Turma");
+    let mut big = profile.mods[0].clone();
+    big.description = "x".repeat(9 * 1024 * 1024);
+    profile.mods = vec![big];
+    profile.save().unwrap();
+    dono.node.set_shared("REPO", "Turma", true).unwrap();
+    let errors = dono.node.publish_changed(&|_| false);
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].1.contains("grande demais"), "{errors:?}");
+    assert!(amigo.packs(&dono).is_empty());
+}
+
+#[test]
+fn jogo_aberto_adia_a_publicacao() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo) = owner_and_friend(&server, tmp.path());
+    dono.node.set_shared("REPO", "Turma", true).unwrap();
+    assert_eq!(dono.node.publish_changed(&|game| game == "REPO"), []);
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(amigo.packs(&dono).is_empty());
+    dono.publish("Turma");
+    wait_until("o modpack aparecer", || amigo.packs(&dono).len() == 1);
+}
+
+#[test]
+fn falha_na_loja_tenta_de_novo() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo) = owner_and_friend(&server, tmp.path());
+    dono.publish("Turma");
+    let name = amigo.follow(&dono, false);
+    amigo.store.offline.store(true, Ordering::SeqCst);
+    assert!(amigo.sync(&name).is_err());
+    amigo.store.offline.store(false, Ordering::SeqCst);
+    assert_eq!(amigo.sync(&name).unwrap().unwrap().from_store, 1);
+}
+
+/// Responde como um servidor STUN: diz a cada um o endereço de onde perguntou.
+fn fake_stun() -> String {
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let address = socket.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        let mut buffer = [0; 100];
+        while let Ok((length, from)) = socket.recv_from(&mut buffer) {
+            let std::net::IpAddr::V4(ip) = from.ip() else {
+                continue;
+            };
+            if length < 20 {
+                continue;
+            }
+            let cookie = [0x21, 0x12, 0xa4, 0x42];
+            let mut reply = vec![1, 1, 0, 12];
+            reply.extend(&buffer[4..20]);
+            reply.extend([0, 0x20, 0, 8, 0, 1]);
+            reply.extend((from.port() ^ 0x2112).to_be_bytes());
+            reply.extend(ip.octets().iter().zip(cookie).map(|(a, b)| a ^ b));
+            let _ = socket.send_to(&reply, from);
+        }
+    });
+    address
+}
+
+/// Como `owner_and_friend`, com o atalho direto ligado e um mod caseiro.
+fn direct_owner_and_friend(server: &TestServer, root: &Path) -> (Pc, Pc) {
+    let dono = Pc::direct(root, "dono", server);
+    let amigo = Pc::direct(root, "amigo", server);
+    friends(&amigo, &dono);
+    Profile::create(&dono.data, "REPO", "Turma").unwrap();
+    local_mod(&dono);
+    dono.publish("Turma");
+    (dono, amigo)
+}
+
+#[test]
+fn arquivo_vai_direto() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo) = direct_owner_and_friend(&server, tmp.path());
+    let name = amigo.follow(&dono, true);
+    let report = amigo.sync(&name).unwrap().unwrap();
+    assert!(report.pending.is_empty(), "{report:?}");
+    assert_eq!(report.from_friend, 1);
+    assert_eq!(amigo.dll(&name, "Local-Caseiro").unwrap(), "feito em casa");
+
+    let probe = amigo.node.probe(dono.node.id(), 3_000_000).unwrap();
+    assert_eq!((probe.via, probe.bytes), ("direct", 3_000_000));
+}
+
+#[test]
+fn nao_amigo_nao_recebe() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dono = Pc::direct(tmp.path(), "dono", &server);
+    let estranho = Pc::direct(tmp.path(), "estranho", &server);
+    let started = Instant::now();
+    assert!(estranho.node.probe(dono.node.id(), 1000).is_err());
+    assert!(started.elapsed() < Duration::from_secs(2), "recusa na hora");
+}
+
+#[test]
+fn invisivel_nao_entrega() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo) = direct_owner_and_friend(&server, tmp.path());
+    let name = amigo.follow(&dono, true);
+    dono.node.set_visible(false);
+    wait_until("parecer offline", || !amigo.node.friends()[0].online);
+    assert!(amigo.node.probe(dono.node.id(), 1000).is_err());
+    let report = amigo.sync(&name).unwrap().unwrap();
+    assert_eq!(report.pending, ["Local-Caseiro"]);
+}
+
+#[test]
+fn deixou_de_compartilhar_nao_entrega() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo) = direct_owner_and_friend(&server, tmp.path());
+    let name = amigo.follow(&dono, true);
+    // O dono desligou, mas o servidor ainda não apagou a versão publicada.
+    dono.node.set_shared("REPO", "Turma", false).unwrap();
+    let report = amigo.sync(&name).unwrap().unwrap();
+    assert_eq!(report.pending, ["Local-Caseiro"]);
+}
+
+/// Um mod caseiro de `size` bytes que não encolhem, para encher a passagem.
+fn big_mod(pc: &Pc, size: usize) -> Vec<u8> {
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let body: Vec<u8> = (0..size)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as u8
+        })
+        .collect();
+    let stored = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Stored);
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    writer.start_file("manifest.json", stored).unwrap();
+    writer
+        .write_all(br#"{"name":"Caseiro","version_number":"1.0.0"}"#)
+        .unwrap();
+    writer.start_file("mod.dll", stored).unwrap();
+    writer.write_all(&body).unwrap();
+    let zip = writer.finish().unwrap().into_inner();
+    manager::install_local(&pc.env(), &mut pc.open("Turma"), &zip).unwrap();
+    body
+}
+
+fn installed_dll(pc: &Pc, profile: &str) -> Vec<u8> {
+    fs::read(
+        pc.open(profile)
+            .dir
+            .join("BepInEx/plugins/Local-Caseiro/mod.dll"),
+    )
+    .unwrap()
+}
+
+#[test]
+fn mod_local_passa_pelo_servidor() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo) = owner_and_friend(&server, tmp.path());
+    let body = big_mod(&dono, 30_000_000);
+    dono.publish("Turma");
+    let name = amigo.follow(&dono, true);
+    let report = amigo.sync(&name).unwrap().unwrap();
+    assert!(report.pending.is_empty(), "{report:?}");
+    assert_eq!(report.from_friend, 1);
+    assert!(installed_dll(&amigo, &name) == body, "conteúdo idêntico");
+}
+
+#[test]
+fn dono_offline_aplica_o_resto_e_completa_depois() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo) = owner_and_friend(&server, tmp.path());
+    local_mod(&dono);
+    dono.publish("Turma");
+    wait_until("o modpack aparecer", || !amigo.packs(&dono).is_empty());
+    let data = dono.data.clone();
+    drop(dono);
+    wait_until("o dono sair", || !amigo.node.friends()[0].online);
+
+    let id = amigo.node.friends()[0].id.clone();
+    let slot = amigo.node.remote_packs(&id).unwrap()[0].slot.clone();
+    let name = amigo.node.follow(&id, &slot, true, true).unwrap();
+    let report = amigo.sync(&name).unwrap().unwrap();
+    assert_eq!(report.added, ["A-Um"]);
+    assert_eq!(report.pending, ["Local-Caseiro"]);
+
+    let _dono = Pc::start(config(&data, "dono", &server.url()));
+    wait_until("o dono voltar", || amigo.node.friends()[0].online);
+    let report = amigo.sync(&name).unwrap().unwrap();
+    assert!(report.pending.is_empty(), "{report:?}");
+    assert_eq!(report.added, ["Local-Caseiro"]);
+    assert!(amigo.sync(&name).unwrap().is_none());
+}
+
+#[test]
+fn remocao_no_meio_para_a_transferencia() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo) = owner_and_friend(&server, tmp.path());
+    big_mod(&dono, 30_000_000);
+    dono.publish("Turma");
+    let name = amigo.follow(&dono, true);
+    let started = Instant::now();
+    let report = std::thread::scope(|scope| {
+        let sync = scope.spawn(|| amigo.sync(&name));
+        // O mod caseiro é o segundo: dá tempo de a passagem começar.
+        std::thread::sleep(Duration::from_millis(300));
+        dono.node.unfriend(amigo.node.id()).unwrap();
+        sync.join().unwrap()
+    });
+    assert!(started.elapsed() < Duration::from_secs(10), "para logo");
+    let report = report.unwrap().unwrap();
+    assert_eq!(report.pending, ["Local-Caseiro"]);
+}
+
+#[test]
+fn acima_de_200mb_e_recusado() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo) = owner_and_friend(&server, tmp.path());
+    local_mod(&dono);
+    let original = dono.open("Turma").dir.join("_local/Local-Caseiro.zip");
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&original)
+        .unwrap()
+        .set_len(200 * 1024 * 1024 + 1)
+        .unwrap();
+    dono.publish("Turma");
+    let name = amigo.follow(&dono, true);
+    let started = Instant::now();
+    let report = amigo.sync(&name).unwrap().unwrap();
+    assert_eq!(report.pending, ["Local-Caseiro"]);
+    assert!(started.elapsed() < Duration::from_secs(20), "recusa sem mandar");
+}
+
+#[test]
+fn testar_informa_o_caminho() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo) = owner_and_friend(&server, tmp.path());
+    let probe = amigo.node.probe(dono.node.id(), 8_000_000).unwrap();
+    assert_eq!((probe.via, probe.bytes), ("server", 2_000_000));
+}
+
+#[test]
+fn invisivel_ainda_recebe() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo) = direct_owner_and_friend(&server, tmp.path());
+    amigo.node.set_visible(false);
+    wait_until("parecer offline", || !dono.node.friends()[0].online);
+    let name = amigo.follow(&dono, true);
+    let report = amigo.sync(&name).unwrap().unwrap();
+    assert!(report.pending.is_empty(), "{report:?}");
+    assert_eq!(amigo.node.probe(dono.node.id(), 1000).unwrap().via, "direct");
+}
+
+#[test]
+fn arquivo_de_amigos_da_versao_antiga_continua_valendo() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("dono");
+    fs::create_dir_all(&data).unwrap();
+    fs::write(
+        data.join("friends.json"),
+        r#"{"friends":[{"id":"ab","name":"Antigo","address":"10.0.0.2:47800"}],
+            "shared":[{"game_id":"REPO","profile":"Turma"}]}"#,
+    )
+    .unwrap();
+    let dono = Pc::start(config(&data, "dono", &server.url()));
+    Profile::create(&dono.data, "REPO", "Turma").unwrap();
+    assert!(dono.node.is_shared("REPO", "Turma"));
+    assert_eq!(dono.node.publish_changed(&|_| false), []);
+    let amigo = Pc::new(tmp.path(), "amigo", &server);
+    friends(&amigo, &dono);
+    assert_eq!(dono.node.publish_changed(&|_| false), []);
+    wait_until("o modpack aparecer", || amigo.packs(&dono).len() == 1);
+}

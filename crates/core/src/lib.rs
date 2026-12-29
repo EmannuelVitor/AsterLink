@@ -1,0 +1,20 @@
+//! Lógica do AsterLink, independente da interface.
+
+pub mod catalog;
+pub mod code;
+pub mod detect;
+mod direct;
+pub mod http;
+pub mod install;
+pub mod launch;
+pub mod link;
+pub mod manager;
+pub mod net;
+pub mod pack;
+pub mod paths;
+pub mod profile;
+pub mod server;
+pub mod store;
+pub mod stun;
+pub mod sync;
+pub mod udp;

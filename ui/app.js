@@ -1,0 +1,1745 @@
+"use strict";
+
+const { invoke } = window.__TAURI__.core;
+const { listen } = window.__TAURI__.event;
+
+const main = document.getElementById("main");
+const modalRoot = document.getElementById("modal-root");
+const app = {
+  view: "games",
+  info: null,
+  games: [],
+  gameFilter: "",
+  game: null,
+  profile: null,
+  panel: "installed",
+  query: { text: "", sort: "downloads", page: 0 },
+  net: { status: { state: "unset" }, friends: [], requests: [], outgoing: [] },
+  myCode: null,
+  busy: false,
+  art: new Map(),
+};
+
+/* ---------- utilidades ---------- */
+
+// Todo texto vindo de fora entra como nó de texto, nunca como HTML.
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (value === undefined || value === null || value === false) continue;
+    if (key === "class") node.className = value;
+    else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else if (key in node) node[key] = value;
+    else node.setAttribute(key, value);
+  }
+  for (const child of children.flat()) {
+    if (child === undefined || child === null || child === false) continue;
+    node.append(child);
+  }
+  return node;
+}
+
+const button = (label, onclick, kind = "", props = {}) =>
+  el("button", { class: `btn ${kind}`, type: "button", onclick, "data-key": label, ...props }, label);
+
+const spinner = () => el("div", { class: "spinner", "aria-label": "Carregando" });
+
+const number = (n) => new Intl.NumberFormat("pt-BR", { notation: "compact" }).format(n);
+
+function toast(message, error = false) {
+  const node = el("div", { class: `toast ${error ? "error" : ""}` }, String(message));
+  document.getElementById("toasts").append(node);
+  setTimeout(() => node.remove(), error ? 9000 : 4500);
+}
+
+/** Chama o Rust e mostra o erro, se houver. Devolve undefined quando falha. */
+async function call(command, args) {
+  try {
+    return await invoke(command, args);
+  } catch (error) {
+    toast(error, true);
+    return undefined;
+  }
+}
+
+/** Para operações demoradas: impede cliques duplos e esconde a barra no fim. */
+async function working(task) {
+  if (app.busy) {
+    toast("Espere a tarefa atual terminar.");
+    return;
+  }
+  app.busy = true;
+  document.body.style.cursor = "progress";
+  try {
+    await task();
+  } finally {
+    app.busy = false;
+    document.body.style.cursor = "";
+    document.getElementById("progress").hidden = true;
+  }
+}
+
+/** Troca o conteúdo sem perder o foco de quem usa teclado ou controle. */
+function swap(container, ...nodes) {
+  const inside = container.contains(document.activeElement);
+  const key = inside ? document.activeElement.dataset.key : null;
+  container.replaceChildren(...nodes.flat().filter(Boolean));
+  if (!inside) return;
+  const same = key && container.querySelector(`[data-key="${CSS.escape(key)}"]:not(:disabled)`);
+  (same || focusable(container)[0])?.focus({ preventScroll: true });
+}
+
+function picture(url) {
+  if (!url) return el("div", { class: "icon" });
+  const img = el("img", { class: "icon", src: url, alt: "", loading: "lazy" });
+  img.addEventListener("error", () => (img.style.visibility = "hidden"));
+  return img;
+}
+
+/* ---------- fundo ---------- */
+
+async function artOf(game) {
+  if (!app.art.has(game.id)) {
+    app.art.set(game.id, invoke("game_art", { game: game.id }).catch(() => ({})));
+  }
+  return app.art.get(game.id);
+}
+
+let wanted = "";
+async function backdrop(game) {
+  wanted = game?.id ?? "";
+  const box = document.getElementById("backdrop");
+  const art = game ? await artOf(game) : {};
+  if (wanted !== (game?.id ?? "")) return;
+  const url = art.hero || game?.cover || "";
+  if (box.dataset.url === url) return;
+  box.dataset.url = url;
+  const old = [...box.children];
+  if (url) {
+    const layer = el("div", { class: `art ${art.hero ? "" : "blurred"}` });
+    layer.style.backgroundImage = `url("${url.replaceAll('"', "%22")}")`;
+    box.append(layer);
+    requestAnimationFrame(() => requestAnimationFrame(() => layer.classList.add("shown")));
+  }
+  setTimeout(() => old.forEach((n) => n.remove()), 600);
+}
+
+/* ---------- janelas ---------- */
+
+let closeModal = null;
+
+function modal(title, body, actions) {
+  closeModal?.();
+  const previous = document.activeElement;
+  const close = () => {
+    for(const n of [main,document.querySelector("#topbar")])n.inert=false;
+    modalRoot.replaceChildren();
+    closeModal = null;
+    if (previous?.isConnected) previous.focus({ preventScroll: true });
+    else focusFirst();
+  };
+  const box = el(
+    "div",
+    { class: "modal", role: "dialog", "aria-label": title, "aria-modal": "true" },
+    el("h1", {}, title),
+    body,
+    el("div", { class: "actions" }, actions(close)),
+  );
+  modalRoot.replaceChildren(el("div", { class: "overlay" }, box));
+  for(const n of [main,document.querySelector("#topbar")])n.inert=true;
+  closeModal = close;
+  box.querySelector("input, select, button")?.focus();
+  return close;
+}
+
+function confirmBox(title, message, label, onYes) {
+  modal(title, el("p", {}, message), (close) => [
+    button("Cancelar", close, "ghost"),
+    button(label, () => { close(); onYes(); }, "primary"),
+  ]);
+}
+
+function askText(title, placeholder, label, onText) {
+  const input = el("input", { class: "input", placeholder, maxLength: 64 });
+  const submit = (close) => {
+    const value = input.value.trim();
+    if (!value) return;
+    close();
+    onText(value);
+  };
+  const close = modal(title, input, (c) => [
+    button("Cancelar", c, "ghost"),
+    button(label, () => submit(c), "primary"),
+  ]);
+  input.addEventListener("keydown", (e) => e.key === "Enter" && submit(close));
+}
+
+/* ---------- navegação ---------- */
+
+const VIEWS = ["games", "friends", "settings"];
+
+function show(view) {
+  closeModal?.();
+  app.view = view;
+  document.body.dataset.view = view;
+  for (const nav of document.querySelectorAll(".nav")) {
+    const selected=nav.dataset.view===(view==="game"?"games":view);
+    nav.classList.toggle("active",selected);
+    if(selected)nav.setAttribute("aria-current","page");else nav.removeAttribute("aria-current");
+  }
+  main.scrollTop = 0;
+  hints(document.body.classList.contains("using-pad"));
+  ({ games: renderGames, game: renderGame, friends: renderFriends, settings: renderSettings })[view]();
+}
+
+function goBack() {
+  if(closeModal||app.view!=="games")station.play("back");
+  if (closeModal) closeModal();
+  else if (app.view !== "games") show("games");
+}
+
+function changeTab(step) {
+  if (closeModal) return;
+  station.play("slide");
+  const current = VIEWS.indexOf(app.view === "game" ? "games" : app.view);
+  show(VIEWS[(current + step + VIEWS.length) % VIEWS.length]);
+}
+
+/* ---------- biblioteca ---------- */
+
+// Os desenhos são constantes locais. Os nomes e dados dos jogos entram como texto.
+const glyphs = {
+  games:"<path d=\"M1.6 5Q1.6 3 3.6 3H6.7V21H3.6Q1.6 21 1.6 19Z\" stroke=\"none\" fill=\"currentColor\" opacity=\"1\" fill-rule=\"evenodd\"/><path d=\"M3.4 6.6H5M3.4 17H5\" stroke=\"var(--paper,#080d20)\" stroke-width=\"1.55\"/><path d=\"M8.2 2H12.6V21H8.2Z\" stroke=\"none\" fill=\"currentColor\" opacity=\"0.7\" fill-rule=\"evenodd\"/><path d=\"M10.4 5V10\" stroke=\"var(--paper,#080d20)\" stroke-width=\"1.55\"/><g transform=\"rotate(-17 18 12)\"><path d=\"M15 4H19.3Q20.5 4 20.5 5.2V20.5H15Z\" stroke=\"none\" fill=\"currentColor\" opacity=\"1\" fill-rule=\"evenodd\"/><path d=\"M16.7 7H18.7M16.7 16.7H18.7\" stroke=\"var(--paper,#080d20)\" stroke-width=\"1.55\"/></g>",
+  friends:"<path d=\"M10.4 5Q11.7 1.7 16.5 2.2Q22.5 2.7 22.5 9V15.8Q22.5 17.2 21 17.2H17V13Q17 7.6 10.4 5Z\" stroke=\"none\" fill=\"currentColor\" opacity=\"0.62\" fill-rule=\"evenodd\"/><path d=\"M15 6.1h.14M18.5 6.1h.14\" stroke=\"var(--paper,#080d20)\" stroke-width=\"1.55\"/><path d=\"M1.3 14Q1.3 6 8.4 6Q15.8 6 15.8 14V20.9Q15.8 22.1 14.7 21.6L11.8 19.8L9.3 21.6Q8.5 22.2 7.7 21.6L5.2 19.8L2.4 21.6Q1.3 22.1 1.3 20.9ZM5 12.2V14.2A1.18 1.18 0 0 0 7.36 14.2V12.2A1.18 1.18 0 0 0 5 12.2M9.8 12.2V14.2A1.18 1.18 0 0 0 12.16 14.2V12.2A1.18 1.18 0 0 0 9.8 12.2\" stroke=\"none\" fill=\"currentColor\" opacity=\"1\" fill-rule=\"evenodd\"/>",
+  settings:"<path d=\"M10 1H14L14.65 3.7 16.15 4.32 18.52 2.87 21.13 5.48 19.68 7.85 20.30 9.35 23 10V14L20.3 14.65 19.68 16.15 21.13 18.52 18.52 21.13 16.15 19.68 14.65 20.3 14 23H10L9.35 20.3 7.85 19.68 5.48 21.13 2.87 18.52 4.32 16.15 3.7 14.65 1 14V10L3.7 9.35 4.32 7.85 2.87 5.48 5.48 2.87 7.85 4.32 9.35 3.7ZM12 6.45A5.55 5.55 0 1 0 12 17.55A5.55 5.55 0 1 0 12 6.45\" stroke=\"none\" fill=\"currentColor\" opacity=\"1\" fill-rule=\"evenodd\"/><g transform=\"translate(12 12) scale(0.75)\"><path d=\"M0 -6 Q.5 -.6 5 0 Q.5 .6 0 6 Q-.5 .6 -5 0 Q-.5 -.6 0 -6\" stroke=\"none\" fill=\"currentColor\" opacity=\"1\" fill-rule=\"evenodd\"/></g>",
+  packs:"<path d=\"M3 7 12 2l9 5v10l-9 5-9-5Z\" fill=\"currentColor\" fill-opacity=\"0.16\"/><path d=\"M3.4 7 12 12l8.6-5M12 12v9M7.5 4.8l9 5v3.7\" />",
+  add:"<path d=\"M3 20v-1.8Q3 14 9.5 14Q16 14 16 18.2V20Z\" fill=\"currentColor\" fill-opacity=\"0.16\"/><circle cx=\"9.5\" cy=\"7.2\" r=\"4\" fill=\"currentColor\" fill-opacity=\".16\"/><path d=\"M19 6v6m-3-3h6\" />",
+  user:"<circle cx=\"12\" cy=\"7.4\" r=\"4.1\" fill=\"currentColor\" fill-opacity=\".2\"/><path d=\"M4 20c0-4.2 2.9-6.1 8-6.1s8 1.9 8 6.1H4Z\" fill=\"currentColor\" fill-opacity=\"0.16\"/>",
+  accept:"<path d=\"m4.5 12 5.3 5.3L20 6.7\" stroke-width=\"2.3\"/>",
+  close:"<path d=\"m6 6 12 12M6 18 18 6\" stroke-width=\"2\"/>",
+  more:"<circle cx=\"4.5\" cy=\"12\" r=\"1.65\" fill=\"currentColor\" stroke=\"none\"/><circle cx=\"12\" cy=\"12\" r=\"1.65\" fill=\"currentColor\" stroke=\"none\"/><circle cx=\"19.5\" cy=\"12\" r=\"1.65\" fill=\"currentColor\" stroke=\"none\"/>",
+  copy:"<path d=\"M10 8h9q2 0 2 2v10q0 1-2 1h-9q-2 0-2-2v-9q0-2 2-2Z\" fill=\"currentColor\" fill-opacity=\"0.16\"/><path d=\"M5 16H4q-1 0-1-1V5q0-2 2-2h10q1 0 1 1v1\" />",
+  send:"<path d=\"M3 9.5 21 3l-6.5 18-3.9-7.6Z\" fill=\"currentColor\" fill-opacity=\"0.16\"/><path d=\"M10.6 13.4 21 3\" />",
+  clock:"<circle cx=\"12\" cy=\"12\" r=\"9.2\" fill=\"currentColor\" fill-opacity=\".12\"/><path d=\"M12 6.7V12l3.7 2.3\" />",
+  eye:"<path d=\"M1.6 12Q12-4 22.4 12Q12 28 1.6 12Z\" fill=\"currentColor\" fill-opacity=\"0.16\"/><circle cx=\"12\" cy=\"12\" r=\"3.6\" fill=\"currentColor\" stroke=\"none\"/>",
+  offline:"<path d=\"M3 3l18 18M8 5.8Q16 3 22 12l-2.8 3.1M16 18.2Q8 21 2 12l2.8-3.1\" />",
+  headphones:"<path d=\"M3 15v-3a9 9 0 0 1 18 0v3\" /><path d=\"M3 13q0-1 1-1h2q1.5 0 1.5 1.5V19q0 1.5-1.5 1.5H5q-2 0-2-2ZM21 13q0-1-1-1h-2q-1.5 0-1.5 1.5V19q0 1.5 1.5 1.5h1q2 0 2-2Z\" fill=\"currentColor\" fill-opacity=\"0.35\"/>",
+  profile:"<path d=\"M2 6Q2 4 4 4H20Q22 4 22 6V18Q22 20 20 20H4Q2 20 2 18Z\" fill=\"currentColor\" fill-opacity=\"0.16\"/><circle cx=\"8.5\" cy=\"10\" r=\"2.15\" fill=\"currentColor\" stroke=\"none\"/><path d=\"M5.6 15q2.9-3 5.8 0M14.5 9.5H19m-4.5 4H17\" />",
+  pad:"<path d=\"M8 5h8c3 0 4 1.9 5 5.6l1 5.7c.5 3.4-2 4.5-4.5 2.1l-2.3-2.3H8.8l-2.3 2.3C4 20.8 1.5 19.7 2 16.3l1-5.7C4 6.9 5 5 8 5Z\" fill=\"currentColor\" fill-opacity=\"0.16\"/><path d=\"M6 10.8h4m-2-2v4\" /><circle cx=\"15.2\" cy=\"11.8\" r=\"1.1\" fill=\"currentColor\" stroke=\"none\"/><circle cx=\"18\" cy=\"9.4\" r=\"1.1\" fill=\"currentColor\" stroke=\"none\"/>",
+  info:"<circle cx=\"12\" cy=\"12\" r=\"9.5\" fill=\"currentColor\" fill-opacity=\".12\"/><path d=\"M11 11h1v5.2M10.5 16.2h3\" /><circle cx=\"12\" cy=\"7.4\" r=\"1.25\" fill=\"currentColor\" stroke=\"none\"/>",
+  wave:"<path d=\"M2 10v4m4-8v12m4-15v18m4-13v8m4-11v14m4-9v4\" stroke-width=\"2.2\"/>",
+  motion:"<path d=\"M8 6.7A8 8 0 1 1 7 16.1\" fill=\"currentColor\" fill-opacity=\"0.16\"/><path d=\"M3.5 7h8M1 12h8M3.5 17h8\" />",
+  cinema:"<path d=\"M2.2 6q0-2 2-2h15.6q2 0 2 2v12q0 2-2 2H4.2q-2 0-2-2Z\" fill=\"currentColor\" fill-opacity=\"0.16\"/><path d=\"M10 7.8 16.6 12 10 16.2Z\" stroke=\"none\" fill=\"currentColor\" opacity=\"1\" fill-rule=\"evenodd\"/>",
+  play:"<path d=\"M6.2 4.3Q6.2 2.5 7.9 3.5L20 11Q21.5 12 20 13L7.9 20.5Q6.2 21.5 6.2 19.7Z\" stroke=\"none\" fill=\"currentColor\" opacity=\"1\" fill-rule=\"evenodd\"/>",
+  ping:"<path d=\"M2 12h4l3-8 4 16 3-10 2 2h4\" />",
+  remove:"<path d=\"M3 20q0-6 6-6h1q6 0 6 6Z\" fill=\"currentColor\" fill-opacity=\"0.16\"/><circle cx=\"9.5\" cy=\"7.4\" r=\"3.9\"/><path d=\"M16.5 10H22\" />",
+  server:"<path d=\"M3 4h18v6H3ZM3 14h18v6H3Z\" fill=\"currentColor\" fill-opacity=\"0.16\"/><circle cx=\"6.4\" cy=\"7\" r=\"1\" fill=\"currentColor\" stroke=\"none\"/><circle cx=\"6.4\" cy=\"17\" r=\"1\" fill=\"currentColor\" stroke=\"none\"/>",
+  inbox:"<path d=\"M2 6.5q0-2 2-2h16q2 0 2 2v11q0 2-2 2H4q-2 0-2-2Z\" fill=\"currentColor\" fill-opacity=\"0.16\"/><path d=\"m3 6 9 7 9-7\" />",
+  save:"<path d=\"M3 3h14l4 4v14H3Z\" fill=\"currentColor\" fill-opacity=\"0.16\"/><path d=\"M7 3v6h9V3M7 21v-7h10v7\" />",
+  screen:'<path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/>',
+  search:'<circle cx="10.5" cy="10.5" r="7.3"/><path d="m16 16 5.3 5.3"/>',
+  star:'<path fill="currentColor" stroke="none" d="M10 1Q11 11 20 13Q11 14 10 24Q8 14 0 13Q8 11 10 1M20 0Q20 4 24 5Q20 6 20 10Q19 6 16 5Q19 4 20 0"/>',
+  next:'<path d="m9 5 7 7-7 7"/>', prev:'<path d="m15 5-7 7 7 7"/>',
+  arrow:'<path d="M4 12h16m-7-7 7 7-7 7"/>',
+  heart:'<path d="M12 21 3.6 12.3C-1.6 6.5 6.5-.3 12 5.8c5.5-6.1 13.6.7 8.4 6.5Z"/>',
+  sort:'<path d="M3 6h18M3 12h12M3 18h6"/>',
+};
+function glyph(key) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
+  for(const [k,v] of Object.entries({viewBox:'0 0 24 24',fill:'none',stroke:'currentColor','stroke-width':1.8,'stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true',class:'glyph '+key})) svg.setAttribute(k,v);
+  svg.innerHTML = glyphs[key];
+  return svg;
+}
+for (const n of document.querySelectorAll('[data-icon]')) n.replaceChildren(glyph(n.dataset.icon));
+for (const n of document.querySelectorAll('.nav')) n.prepend(glyph(n.dataset.view));
+
+const library = { onlyFav:false, order:'az', limit:24, favorites:new Set(), scene:0 };
+try {
+  library.favorites = new Set(JSON.parse(localStorage.getItem('rosa:favs') || '[]'));
+  library.scene = Number(localStorage.getItem('rosa:scene')) === 1 ? 1 : 0;
+} catch {}
+function storeLibrary() {
+  try {
+    localStorage.setItem('rosa:favs',JSON.stringify([...library.favorites]));
+    localStorage.setItem('rosa:scene', library.scene);
+  } catch { toast("As preferências só vão durar até você fechar a janela."); }
+}
+const fold = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+
+function tile(game, big, update) {
+  const art = el('span',{class:'cover'});
+  const initial = game.name.split(/\s+/).slice(0,2).map(p=>p[0]).join('').toUpperCase();
+  art.append(el('span',{class:'monogram'},initial));
+  const hue = [...game.id].reduce((s,c)=>(s*7+c.charCodeAt(0))%360,0);
+  art.style.setProperty('--h',hue);
+  function load(url, cls) {
+    if(!url) return;
+    const img = el('img',{class:cls,alt:'',loading:big?'eager':'lazy'});
+    img.onload=()=>art.classList.add('loaded');
+    img.onerror=()=>img.remove();
+    img.src=url;
+    art.append(img);
+  }
+  if (big) {
+    art.dataset.id = game.id;
+    artOf(game).then(a=>{
+      load(a.hero || game.cover,'scene');
+      if (a.hero && a.logo) load(a.logo,'wordmark');
+    });
+  } else load(game.cover,'scene');
+  const node = el('button',{type:'button',class:'tile', 'data-key':game.id,
+      title:game.name, 'aria-label':'Abrir '+game.name, onclick:()=>openGame(game)},
+    art,el('span',{class:'meta'},el('strong',{class:'clip'},game.name),
+      el('small',{class:'clip'},game.supported?game.loader:'Em breve')),glyph(big?'arrow':'next'));
+  if (!big) return node;
+  const fav = el('button',{class:'fav',type:'button','data-key':'fav:'+game.id,
+    onclick:()=>{
+      if(library.favorites.has(game.id)) library.favorites.delete(game.id);
+      else library.favorites.add(game.id);
+      storeLibrary();
+      paint();
+      station.play(library.favorites.has(game.id)?"like":"back");
+      if (library.favorites.has(game.id) && motionAllowed()) {
+        const sparks=el("span",{class:"spark-ring","aria-hidden":"true"},
+          Array.from({length:8},(_,i)=>el("i",{style:"--angle:"+(i*45)+"deg"})));
+        fav.append(sparks);
+        setTimeout(()=>sparks.remove(),650);
+      }
+      if(library.onlyFav) update();
+    }},glyph('heart'));
+  function paint(){
+    const saved=library.favorites.has(game.id);
+    fav.setAttribute('aria-pressed',String(saved));
+    fav.title=(saved?'Remover dos favoritos · ':'Favoritar · ')+game.name;
+    fav.setAttribute('aria-label',fav.title);
+  }
+  paint();
+  return el('div',{class:'poster'},node,fav);
+}
+
+const systemMotion=matchMedia('(prefers-reduced-motion: reduce)');
+let userPaused=false;
+try { userPaused=localStorage.getItem('aster:paused')==='1'; } catch {}
+const motionAllowed=()=>!userPaused&&!systemMotion.matches;
+function reflectMotion(){
+  document.body.classList.toggle("still",!motionAllowed());
+  const control=document.querySelector('.motion');
+  if(!control) return;
+  control.hidden=systemMotion.matches;
+  control.title=userPaused?'Ativar animações':'Pausar animações';
+  control.setAttribute('aria-label',control.title);
+  control.replaceChildren(glyph(userPaused?'resume':'pause'));
+}
+glyphs.pause='<path d="M8 5v14M16 5v14" stroke-width="3.4"/>';
+glyphs.resume='<path d="M6 4v16l13-8Z" fill="currentColor"/>';
+systemMotion.addEventListener('change',reflectMotion);
+reflectMotion();
+
+function firmament(){
+  const field=el('div',{class:'sky','aria-hidden':'true'});
+  const space=el('div',{class:'space'},el('div',{class:'world saturn'}),el('div',{class:'world comet'}));
+  const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
+  svg.setAttribute('viewBox','0 0 1350 360');
+  svg.setAttribute('preserveAspectRatio','xMidYMid slice');
+  svg.setAttribute('class','orbit');
+  svg.innerHTML='<g transform="translate(945 164) rotate(-18)" stroke-linecap="round" fill="none"><path class="tail" d="M-354 0 A354 50 0 0 0 354 0" pathLength="100"/><path class="beam" d="M-354 0 A354 50 0 0 0 354 0" pathLength="100"/><path class="point" d="M-354 0 A354 50 0 0 0 354 0" pathLength="100"/></g>';
+  space.append(svg);
+  const dust=el('div',{class:'stardust'});
+  for(let i=0;i<42;i++){
+    dust.append(el('i',{style:'left:'+(33+(i*37.23)%66)+'%;top:'+((i*23.7)%95)+'%;--size:'+(i%6===0?12:2+i%3)+'px;animation-delay:-'+(i*.37)+'s;animation-duration:'+(3+i%5*.65)+'s'}));
+  }
+  field.append(space,dust,el('div',{class:'meteor'}),el('div',{class:'meteor second'}));
+  return field;
+}
+function banner(search) {
+  const counter=el('span',{'aria-live':'polite'});
+  const hero=el('section',{class:'banner','aria-label':'Biblioteca'},
+    firmament(),
+    el('div',{class:'hero-text'},
+      el('h1',{},'Biblioteca'),
+      el('label',{class:'searchbox'},glyph('search'),search,el('kbd',{},'Ctrl K'))));
+  function setScene(){
+    hero.dataset.scene=library.scene;
+    counter.textContent=library.scene===0?'01 / 02':'02 / 02';
+  }
+  const flip=()=>{library.scene=1-library.scene;setScene();storeLibrary()};
+  setScene();
+  hero.append(el('div',{class:'scenes'},
+    el('button',{class:'motion',type:'button',onclick:()=>{
+      userPaused=!userPaused;
+      try { localStorage.setItem('aster:paused',userPaused?'1':'0'); } catch {}
+      reflectMotion();station.motionLabels();
+    }}),
+    el('button',{type:'button',onclick:flip,'aria-label':'Ilustração anterior'},glyph('prev')),
+    counter,el('button',{type:'button',onclick:flip,'aria-label':'Próxima ilustração'},glyph('next'))));
+  if(matchMedia('(pointer:fine)').matches){
+    const space=hero.querySelector('.space');
+    hero.addEventListener('pointermove',event=>{
+      if(!motionAllowed()) return;
+      const box=hero.getBoundingClientRect();
+      space.style.translate=((event.clientX-box.left)/box.width-.5)*16+'px '+((event.clientY-box.top)/box.height-.5)*9+'px';
+    });
+    hero.addEventListener('pointerleave',()=>space.style.translate='0 0');
+  }
+  return hero;
+}
+
+async function renderGames() {
+  backdrop(null);
+  if (!app.games.length) {
+    swap(main, el("div", { class: "page" }, el("h1", {}, "Procurando seus jogos…"), spinner()));
+    try { app.games=await invoke("list_games"); }
+    catch(error){
+      if(app.view!=='games') return;
+      swap(main,el('div',{class:'page'},el('h1',{},'Não deu para carregar os jogos'),el('p',{class:'notice error'},String(error)),button('Tentar de novo',renderGames,'primary')));
+      focusFirst();return;
+    }
+  }
+  if(app.view!=='games') return;
+  const games=app.games.filter(g=>!g.server);
+  const installed=games.filter(g=>g.installed);
+  const other=games.filter(g=>g.supported && !g.installed);
+  const search=el('input',{type:'search',placeholder:'Buscar jogos','aria-label':'Buscar jogo','data-key':'game-search',value:app.gameFilter,
+    oninput:()=>{app.gameFilter=search.value;library.limit=24;fill()},
+    onkeydown:e=>{if(e.key==='Enter') main.querySelector('.tile')?.focus()}});
+const shelf=el('div',{class:'shelf'}), grid=el('div',{class:'catalog'});
+  const ownCount=el('span',{class:'total'}), count=el('span',{class:'total'});
+  const summary=el('p',{class:'sr','aria-live':'polite','aria-atomic':'true'});
+  const fav=el('button',{class:'filter',type:'button',onclick:()=>{
+    library.onlyFav=!library.onlyFav;fill();
+  }},glyph('heart'),'Favoritos');
+  const order=el('select',{'aria-label':'Ordenar catálogo',onchange:()=>{library.order=order.value;fill()}},
+    el('option',{value:'az'},'Nome (A–Z)'),el('option',{value:'za'},'Nome (Z–A)'));
+  order.value=library.order;
+  const more=button('Mostrar mais',()=>{
+    const index=grid.children.length;
+    library.limit+=24;
+    fill();
+    grid.children[index]?.focus();
+  },'more');
+  const title=(label,total,option)=>el('div',{class:'section-head'},el('h2',{},label,total),option);
+  const installedHead=title('Instalados',ownCount,fav);
+  const restHead=title('Catálogo',count,el('label',{class:'sorting'},glyph('sort'),order));
+  const clear=()=>{search.value='';app.gameFilter='';library.onlyFav=false;library.limit=24;fill();search.focus()};
+  const noMatch=el('div',{class:'no-match'},glyph('search'),el('h2',{},'Nenhum jogo encontrado'),el('p',{class:'muted'},'Confira o nome ou tente outra parte do título.'),button('Limpar busca',clear,'primary'));
+  const cache=new Map();
+  function cached(game,big){
+    if(!cache.has(game.id))cache.set(game.id,tile(game,big,fill));
+    return cache.get(game.id);
+  }
+  const index=new Map(games.map(g=>[g.id,fold(g.name+' '+(g.search||''))]));
+  const updateList=(container,items)=>{
+    if(items.length===container.children.length && items.every((item,i)=>container.children[i]===item))return;
+    const previous=new Map();
+    if(motionAllowed()&&container===shelf){
+      for(const item of container.children)previous.set(item,item.getBoundingClientRect());
+    }
+    swap(container,items);
+    if(previous.size)for(const item of items){
+      const old=previous.get(item);
+      if(!old)continue;
+      const box=item.getBoundingClientRect();
+      const x=old.left-box.left,y=old.top-box.top;
+      if((x||y)&&Math.abs(y)<innerHeight)item.animate([{translate:x+'px '+y+'px'},{translate:'0 0'}],{duration:245,easing:'cubic-bezier(.18,.76,.22,1)'});
+    }
+  };
+  function fill(){
+    const query=fold(app.gameFilter.trim());
+    const matches=g=>index.get(g.id).includes(query);
+    const own=installed.filter(g=>matches(g)&&(!library.onlyFav||library.favorites.has(g.id)));
+    const others=other.filter(matches).sort((a,b)=>a.name.localeCompare(b.name,'pt-BR',{numeric:true})*(library.order==='az'?1:-1));
+    const total=own.length+others.length;
+    ownCount.textContent=own.length;
+    count.textContent=others.length;
+    fav.setAttribute('aria-pressed',String(library.onlyFav));
+    const inside=shelf.contains(document.activeElement);
+    installedHead.hidden=shelf.hidden=!!query&&!own.length&&!library.onlyFav;
+    restHead.hidden=grid.hidden=!others.length;
+    noMatch.hidden=!(query&&!total&&!library.onlyFav);
+    const msg=library.onlyFav?(query?'Nenhum favorito corresponde à busca.':'Marque o coração de um jogo instalado para vê-lo aqui.'):(app.info?.steam_found?'Escolha um jogo no catálogo para indicar a pasta de instalação.':'Não encontrei a Steam neste PC.');
+    updateList(shelf,own.length?own.map(g=>cached(g,true)):shelf.hidden?[]:[el('p',{class:'zero'},msg)]);
+    if(inside&&!own.length)fav.focus();
+    more.hidden=others.length<=library.limit;
+    updateList(grid,others.slice(0,library.limit).map(g=>cached(g,false)));
+    summary.textContent=total===1?'1 jogo encontrado':total+' jogos encontrados';
+  }
+  swap(main,banner(search),summary,installedHead,shelf,restHead,grid,more,noMatch);
+  reflectMotion();
+  fill();
+  const last=app.game&&main.querySelector('.tile[data-key="'+CSS.escape(app.game.id)+'"]');
+  const first=last||main.querySelector('.tile')||search;
+  if(!station.open())first.focus({preventScroll:true});
+  if(last && last.getBoundingClientRect().bottom>main.getBoundingClientRect().bottom)last.scrollIntoView({block:'nearest'});
+}
+
+
+/* ---------- página do jogo ---------- */
+
+async function openGame(game) {
+  if (!game.supported) {
+    toast(`${game.name} usa ${game.loader}, que o ASTERLINK ainda não suporta.`);
+    return;
+  }
+  app.game = game;
+  app.panel = "installed";
+  app.query = { text: "", sort: "downloads", page: 0 };
+  app.profile = localStorage.getItem(`profile:${game.id}`);
+  show("game");
+}
+
+function chooseProfile(name) {
+  app.profile = name;
+  localStorage.setItem(`profile:${app.game.id}`, name);
+}
+
+async function renderGame() {
+  const game = app.game;
+  swap(main, spinner());
+  backdrop(game);
+  const [names, art] = await Promise.all([call("profiles", { game: game.id }), artOf(game)]);
+  if (app.view !== "game" || app.game !== game) return;
+  if (!names) {
+    swap(main, button("Voltar", goBack));
+    focusFirst();
+    return;
+  }
+  if (!names.includes(app.profile)) chooseProfile(names[0]);
+
+  const pane = el("section", { class: "pane", id: "pane" });
+  const entry = (label, onclick, extra = {}, detail) =>
+    el(
+      "button",
+      { type: "button", onclick, "data-key": label, ...extra, class: `entry ${extra.class || ""}` },
+      label,
+      detail ? el("small", {}, detail) : null,
+    );
+  const panel = (id, label, detail) =>
+    entry(
+      label,
+      (e) => {
+        app.panel = id;
+        for (const n of e.currentTarget.parentNode.querySelectorAll(".entry")) {
+          n.classList.toggle("current", n === e.currentTarget);
+        }
+        renderPanel();
+      },
+      { class: app.panel === id ? "current" : "", "data-panel": id },
+      detail,
+    );
+  const play = (modded) => async () => {
+    if (app.busy) return toast("Espere a tarefa atual terminar.");
+    if (modded) await freshen(game.id, app.profile);
+    if(window.PREVIA)return toast("Na prévia, o jogo não é iniciado.");
+    const result = await call("play", { game: game.id, profile: app.profile, modded });
+    if (result !== undefined) toast("Abrindo pela Steam...");
+  };
+
+  const title = art.logo
+    ? el("img", { src: art.logo, alt: game.name })
+    : el("h1", {}, game.name);
+  swap(
+    main,
+    el(
+      "div",
+      { class: "launcher" },
+      el(
+        "div",
+        { class: "menu" },
+        el(
+          "div",
+          { class: "title-art", "data-game": game.id },
+          title,
+          el(
+            "div",
+            { class: "row" },
+            el("span", { class: "chip" }, game.loader),
+            game.installed
+              ? el("span", { class: "chip on" }, "Instalado")
+              : el("span", { class: "chip warn" }, "Não encontrado"),
+          ),
+        ),
+        entry("▶ Jogar", play(true), { class: "play", disabled: !game.installed }, `com os mods de “${app.profile}”`),
+        entry("Jogar sem mods", play(false), { disabled: !game.installed }),
+        panel("installed", "Meus mods"),
+        panel("browse", "Buscar mods"),
+        panel("profile", "Perfil", app.profile),
+        entry("Modpacks dos amigos", packsDialog),
+        entry("Voltar", goBack),
+      ),
+      pane,
+    ),
+  );
+  renderPanel();
+  (main.querySelector(game.installed ? ".entry.play" : ".entry.current"))?.focus({ preventScroll: true });
+}
+
+function renderPanel() {
+  if (app.view !== "game") return;
+  ({ installed: renderInstalled, browse: renderBrowse, profile: renderProfile })[app.panel]();
+}
+
+const paneHead = (title, ...actions) =>
+  el("div", { class: "pane-head" }, el("h2", {}, title), el("div", { class: "row" }, actions));
+
+async function renderProfile() {
+  const pane = document.getElementById("pane");
+  const game = app.game;
+  const [names, info] = await Promise.all([
+    call("profiles", { game: game.id }),
+    call("profile_info", { game: game.id, profile: app.profile }),
+  ]);
+  if (!names || !info || app.panel !== "profile" || !pane.isConnected) return;
+  const share = el("input", {
+    type: "checkbox",
+    class: "switch",
+    checked: info.shared,
+    "data-key": "share",
+    onchange: async () => {
+      await call("set_shared", { game: game.id, profile: app.profile, shared: share.checked });
+      renderProfile();
+    },
+  });
+  swap(
+    pane,
+    paneHead("Perfis", button("Novo perfil", newProfile, "primary"), button("Importar código", importCode)),
+    el(
+      "div",
+      { class: "list" },
+      names.map((name) =>
+        el(
+          "div",
+          { class: "item" },
+          el("div", { class: "grow name clip" }, name),
+          name === app.profile
+            ? el("span", { class: "chip on" }, "Em uso")
+            : button("Usar", () => { chooseProfile(name); renderGame(); }, "", { "data-key": `use:${name}` }),
+        ),
+      ),
+    ),
+    el("h2", {}, "Este perfil"),
+    el("label", { class: "row" }, share, "Compartilhar com amigos"),
+    el("p", { class: "muted small" }, "Seus amigos podem seguir este perfil e ficar sempre com os mesmos mods, versões e configurações."),
+    el(
+      "div",
+      { class: "row" },
+      button("Abrir pasta", () => call("open_folder", { game: game.id, profile: app.profile })),
+      button("Apagar perfil", removeProfile, "danger"),
+    ),
+    el("h2", {}, "Pasta do jogo"),
+    el("p", { class: "muted small", style: "user-select:text" }, game.dir || "Não encontrada."),
+    el("p", {}, button("Escolher pasta do jogo", pickFolder)),
+  );
+}
+
+async function pickFolder() {
+  if (await call("set_game_dir", { game: app.game.id })) {
+    app.games = (await call("list_games")) || app.games;
+    app.game = app.games.find((g) => g.id === app.game.id) || app.game;
+    renderGame();
+  }
+}
+
+function newProfile() {
+  askText("Novo perfil", "Nome do perfil", "Criar", async (name) => {
+    const created = await call("create_profile", { game: app.game.id, name });
+    if (created !== undefined) {
+      chooseProfile(created);
+      renderGame();
+    }
+  });
+}
+
+function removeProfile() {
+  confirmBox("Apagar perfil", `Apagar "${app.profile}" e todos os mods dele?`, "Apagar", () =>
+    working(async () => {
+      await call("delete_profile", { game: app.game.id, name: app.profile });
+      app.profile = null;
+      renderGame();
+    }),
+  );
+}
+
+function report(result, what) {
+  toast(result.installed ? `${what}: ${result.installed} mod(s) instalado(s).` : "Já estava tudo em dia.");
+  if (result.missing.length) toast(`Não encontrados na Thunderstore: ${result.missing.join(", ")}`, true);
+}
+
+function importCode() {
+  askText("Importar código do r2modman", "Cole o código aqui", "Importar", (code) =>
+    working(async () => {
+      toast("Baixando o perfil...");
+      const result = await call("import_code", { game: app.game.id, code });
+      if (!result) return;
+      chooseProfile(result.profile);
+      report(result, `Perfil "${result.profile}"`);
+      app.panel = "installed";
+      renderGame();
+    }),
+  );
+}
+
+async function renderInstalled() {
+  const pane = document.getElementById("pane");
+  const [game, profile] = [app.game.id, app.profile];
+  const [mods, info] = await Promise.all([
+    call("installed", { game, profile }),
+    call("profile_info", { game, profile }),
+  ]);
+  if (!mods || !info || app.panel !== "installed" || app.profile !== profile || !pane.isConnected) return;
+  const follow = info.follow;
+
+  const local = () =>
+    working(async () => {
+      const name = await call("install_local", { game, profile });
+      if (name) {
+        toast(`${name} instalado.`);
+        renderInstalled();
+      }
+    });
+  const localButton = button("Instalar de um .zip", () =>
+    confirmBox(
+      "Mod de fora da Thunderstore",
+      "Um mod é um programa que vai rodar no seu PC. Só instale arquivos de quem você confia.",
+      "Escolher arquivo",
+      local,
+    ),
+  );
+  const banner = follow ? followBanner(game, profile, follow) : null;
+  if (!mods.length) {
+    swap(
+      pane,
+      paneHead("Meus mods", follow ? null : localButton),
+      banner,
+      el("div", { class: "empty" }, el("p", {}, "Este perfil ainda não tem mods."), el("p", {}, !follow ? "Abra “Buscar mods” para começar." : follow.synced ? "O modpack do seu amigo não tem mods." : "Eles chegam na primeira sincronização.")),
+    );
+    return;
+  }
+
+  const updates = follow ? 0 : mods.filter((m) => m.update).length;
+  const row = (mod) => {
+    const toggle = el("input", {
+      type: "checkbox",
+      class: "switch",
+      checked: mod.enabled,
+      title: mod.enabled ? "Desligar" : "Ligar",
+      "aria-label": `Ligar ${mod.full_name}`,
+      "data-key": `toggle:${mod.full_name}`,
+      onchange: async () => {
+        await call("set_enabled", { game, profile, fullName: mod.full_name, enabled: toggle.checked });
+        renderInstalled();
+      },
+    });
+    const dependants = mods.filter(
+      (m) => m.full_name !== mod.full_name && m.dependencies.some((d) => d.startsWith(`${mod.full_name}-`)),
+    );
+    const remove = () =>
+      confirmBox(
+        "Remover mod",
+        dependants.length
+          ? `${dependants.length} mod(s) dependem de ${mod.full_name} e podem parar de funcionar. Remover mesmo assim?`
+          : `Remover ${mod.full_name}?`,
+        "Remover",
+        async () => {
+          await call("uninstall", { game, profile, fullName: mod.full_name });
+          renderInstalled();
+        },
+      );
+    return el(
+      "div",
+      { class: `item ${mod.enabled ? "" : "off"}` },
+      picture(mod.icon),
+      el(
+        "div",
+        { class: "grow" },
+        el(
+          "div",
+          { class: "name clip" },
+          mod.full_name,
+          " ",
+          el("span", { class: "chip" }, mod.version),
+          mod.local ? el("span", { class: "chip warn" }, "local") : null,
+        ),
+        el("div", { class: "muted small clip" }, mod.description),
+      ),
+      follow ? el("span", { class: `chip ${mod.enabled ? "on" : ""}` }, mod.enabled ? "Ligado" : "Desligado") : null,
+      !follow && mod.update
+        ? button(`Atualizar para ${mod.update}`, () => installMod(mod.full_name, renderInstalled), "", { "data-key": `update:${mod.full_name}` })
+        : null,
+      follow ? null : toggle,
+      follow ? null : button("Remover", remove, "danger", { "data-key": `remove:${mod.full_name}` }),
+    );
+  };
+
+  swap(
+    pane,
+    paneHead(
+      `Meus mods · ${mods.length}`,
+      updates
+        ? button(`Atualizar tudo (${updates})`, () =>
+            working(async () => {
+              const result = await call("update_all", { game, profile });
+              if (result) report(result, "Atualização");
+              renderInstalled();
+            }), "primary")
+        : null,
+      follow ? null : localButton,
+    ),
+    banner,
+    el("div", { class: "list" }, mods.map(row)),
+  );
+}
+
+function installMod(fullName, then) {
+  return working(async () => {
+    const result = await call("install_mod", { game: app.game.id, profile: app.profile, fullName });
+    if (result) report(result, fullName);
+    then();
+  });
+}
+
+function renderBrowse() {
+  const pane = document.getElementById("pane");
+  const results = el("div", {});
+  let ticket = 0;
+  let timer;
+
+  const load = async () => {
+    const mine = ++ticket;
+    const [game, profile] = [app.game.id, app.profile];
+    if (!results.childElementCount) swap(results, spinner());
+    const [page, mods, info] = await Promise.all([
+      call("search", { game, query: app.query }),
+      call("installed", { game, profile }),
+      call("profile_info", { game, profile }),
+    ]);
+    if (mine !== ticket || !results.isConnected) return;
+    if (!page) {
+      swap(results, el("p", {}, button("Tentar de novo", load)));
+      return;
+    }
+    const have = new Set((mods || []).map((m) => m.full_name));
+    const pages = Math.max(1, Math.ceil(page.total / page.page_size));
+    const turn = (delta) => () => {
+      app.query.page += delta;
+      pane.scrollTop = 0;
+      load();
+    };
+    const card = (mod) =>
+      el(
+        "div",
+        { class: "mod" },
+        el(
+          "div",
+          { class: "row" },
+          picture(mod.icon),
+          el(
+            "div",
+            { class: "grow" },
+            el("div", { class: "clip", title: mod.full_name }, el("b", {}, mod.name)),
+            el("div", { class: "muted small clip" }, `${mod.owner} · ${mod.version}`),
+          ),
+        ),
+        el("div", { class: "desc" }, mod.description),
+        el(
+          "div",
+          { class: "row spread" },
+          el("span", { class: "muted small" }, `⬇ ${number(mod.downloads)} · ★ ${number(mod.rating)}`),
+          el(
+            "div",
+            { class: "row" },
+            button("Página", () => call("open_url", { url: mod.url }), "ghost", { "data-key": `page:${mod.full_name}` }),
+            have.has(mod.full_name)
+              ? button("Instalado", null, "", { disabled: true })
+              : button("Instalar", () => installMod(mod.full_name, load), "primary", { "data-key": `install:${mod.full_name}`, disabled: Boolean(info?.follow), title: info?.follow ? "Este perfil segue um amigo" : "" }),
+          ),
+        ),
+      );
+    swap(
+      results,
+      el("p", { class: "muted small" }, `${page.total} mod(s)`),
+      el("div", { class: "mods" }, page.items.map(card)),
+      el(
+        "div",
+        { class: "row", style: "justify-content:center;margin-top:1.2rem" },
+        button("Anterior", turn(-1), "", { disabled: app.query.page === 0 }),
+        el("span", { class: "muted" }, `${app.query.page + 1} / ${pages}`),
+        button("Próxima", turn(1), "", { disabled: app.query.page + 1 >= pages }),
+      ),
+    );
+  };
+
+  const restart = () => { app.query.page = 0; load(); };
+  const input = el("input", {
+    class: "input grow",
+    placeholder: "Buscar mods...",
+    value: app.query.text,
+    "data-key": "mod-search",
+    oninput: (e) => {
+      app.query.text = e.target.value;
+      clearTimeout(timer);
+      timer = setTimeout(restart, 250);
+    },
+  });
+  const sort = el(
+    "select",
+    { class: "input", "aria-label": "Ordenar", "data-key": "sort", onchange: (e) => { app.query.sort = e.target.value; restart(); } },
+    [["downloads", "Mais baixados"], ["rating", "Mais curtidos"], ["updated", "Atualizados há pouco"], ["name", "Nome"]]
+      .map(([value, label]) => el("option", { value, selected: value === app.query.sort }, label)),
+  );
+  const refresh = button("Atualizar lista", async () => {
+    swap(results, spinner());
+    await call("refresh_mods", { game: app.game.id });
+    load();
+  });
+  swap(pane, el("div", { class: "row", style: "margin-bottom:.8rem" }, input, sort, refresh), results);
+  load();
+}
+
+/* ---------- amigos ---------- */
+
+/* Seguir o modpack de um amigo */
+
+function summary(report) {
+  const parts = [
+    [report.added.length, "novo(s)"],
+    [report.changed.length, "atualizado(s)"],
+    [report.removed.length, "removido(s)"],
+    [report.configs, "configuração(ões)"],
+  ].filter(([count]) => count).map(([count, label]) => `${count} ${label}`);
+  return parts.join(", ") || "nada mudou";
+}
+
+function tellSync(profile, result) {
+  if (!result) return toast(`"${profile}" já está igual ao do amigo.`);
+  toast(`"${profile}": ${summary(result)}.`);
+  if (result.from_friend) toast(`${result.from_friend} arquivo(s) vieram do PC do amigo.`);
+  if (result.pending.length) toast(`Ainda faltam, porque só o amigo tem: ${result.pending.join(", ")}. Chegam quando o app dele estiver aberto.`, true);
+  if (result.skipped.length) toast(`Ficaram de fora (fora da Thunderstore): ${result.skipped.join(", ")}`, true);
+}
+
+/** Antes de jogar: se o amigo estiver online, puxa o que mudou. */
+async function freshen(game, profile) {
+  const info = await call("profile_info", { game, profile });
+  if (!info?.follow) return;
+  await working(async () => {
+    try {
+      const result = await invoke("sync_profile", { game, profile, force: false });
+      if (result) tellSync(profile, result);
+    } catch (error) {
+      toast(`Abrindo com a versão que você já tem. ${error}`, true);
+    }
+  });
+}
+
+function followBanner(game, profile, follow) {
+  const sync = () =>
+    working(async () => {
+      const result = await call("sync_profile", { game, profile, force: true });
+      if (result !== undefined) tellSync(profile, result);
+      renderPanel();
+    });
+  const stop = () =>
+    confirmBox("Parar de seguir", "O perfil fica como está e não muda mais sozinho.", "Parar de seguir", async () => {
+      await call("stop_following", { game, profile });
+      renderPanel();
+    });
+  return el(
+    "div",
+    { class: "card" },
+    el(
+      "div",
+      { class: "row spread" },
+      el("div", {}, el("b", {}, `Modpack "${follow.profile}" de ${follow.owner_name}`), el("div", { class: "muted small" }, "Atualiza sozinho quando o modpack muda, mesmo com o amigo offline.")),
+      el("span", { class: `chip ${follow.online ? "on" : ""}` }, follow.online ? "Amigo online" : "Amigo offline"),
+    ),
+    follow.error ? el("p", { class: "notice error" }, follow.error) : null,
+    follow.skipped.length ? el("p", { class: "notice" }, `Fora do seu perfil, por não virem da Thunderstore: ${follow.skipped.join(", ")}`) : null,
+    el("div", { class: "row", style: "margin-top:.9rem" }, button("Sincronizar agora", sync, "primary"), button("Parar de seguir", stop, "ghost")),
+  );
+}
+
+async function followPack(friend, pack) {
+  const game = app.games.find((g) => g.id === pack.game_id);
+  if (!game?.supported) return toast("Esse jogo não é suportado aqui.", true);
+  const trust = el("input", { type: "checkbox", class: "switch", "data-key": "trust" });
+  modal(
+    "Seguir modpack",
+    el(
+      "div",
+      { class: "field" },
+      el("p", {}, `"${pack.profile}" de ${friend.name} · ${game.name} · ${pack.mods} mod(s)`),
+      el("p", { class: "muted small" }, "Cria um perfil seu que acompanha o dele: mods, versões e configurações. Os seus outros perfis não mudam."),
+      el(
+        "label",
+        { class: "notice row" },
+        trust,
+        el("span", { class: "grow" }, `Confio nos arquivos de ${friend.name}: aceitar mods de fora da Thunderstore, que vêm do PC dessa pessoa com o app aberto. São programas que vão rodar no seu PC.`),
+      ),
+    ),
+    (close) => [
+      button("Cancelar", close, "ghost"),
+      button("Seguir", () => {
+        const trusted = trust.checked;
+        close();
+        working(async () => {
+          const profile = await call("follow_pack", { friend: friend.id, slot: pack.slot, trust: trusted });
+          if (profile === undefined) return;
+          toast("Baixando o modpack...");
+          const result = await call("sync_profile", { game: game.id, profile, force: true });
+          if (result) tellSync(profile, result);
+          app.game = game;
+          app.panel = "installed";
+          chooseProfile(profile);
+          show("game");
+        });
+      }, "primary"),
+    ],
+  );
+  modalRoot.querySelector(".actions button")?.focus();
+}
+
+function packList(friend, packs) {
+  if (!packs.length) return el("p", { class: "muted" }, `${friend.name} não está compartilhando nada aqui.`);
+  return el(
+    "div",
+    { class: "list" },
+    packs.map((pack) => {
+      const game = app.games.find((g) => g.id === pack.game_id);
+      return el(
+        "div",
+        { class: "item" },
+        el("div", { class: "grow" }, el("div", { class: "name" }, pack.profile), el("div", { class: "muted small" }, `${game?.name || pack.game_id} · ${pack.mods} mod(s)`)),
+        button("Seguir", () => followPack(friend, pack), "primary", { "data-key": `follow:${friend.id}:${pack.slot}` }),
+      );
+    }),
+  );
+}
+
+/** Na página do jogo: o que os amigos compartilham dele. */
+async function packsDialog() {
+  const game = app.game;
+  const body = el("div", { class: "field" }, spinner());
+  modal(`Modpacks dos amigos · ${game.name}`, body, (close) => [button("Fechar", close, "ghost")]);
+  const trouble = serverTrouble();
+  if (trouble || !app.net.friends.length) {
+    body.replaceChildren(el("p", {}, trouble || "Nenhum amigo ainda. Adicione pessoas na aba Amigos."));
+    return;
+  }
+  const blocks = await Promise.all(
+    app.net.friends.map(async (friend) => {
+      try {
+        const packs = await invoke("friend_packs", { friend: friend.id });
+        return [el("h2", {}, friend.name), packList(friend, packs.filter((p) => p.game_id === game.id))];
+      } catch (error) {
+        return [el("h2", {}, friend.name), el("p", { class: "notice error" }, String(error))];
+      }
+    }),
+  );
+  if (body.isConnected) body.replaceChildren(...blocks.flat());
+}
+
+/** Na aba Amigos: tudo que um amigo compartilha. */
+async function friendPacks(friend) {
+  const packs = await call("friend_packs", { friend: friend.id });
+  if (!packs) return;
+  modal(`Modpacks de ${friend.name}`, packList(friend, packs), (close) => [button("Fechar", close, "ghost")]);
+}
+
+async function testLink(friend) {
+  toast(`Testando a conexão com ${friend.name}...`);
+  const result = await call("probe", { friend: friend.id });
+  if (result) {
+    const path = result.via === "direct" ? "direto, de um PC ao outro" : "só pelo servidor";
+    toast(`${friend.name} (${path}): conexão em ${result.connect_ms} ms, ${result.megabytes_per_second.toLocaleString("pt-BR", { maximumFractionDigits: 1 })} MB/s.`);
+  }
+}
+
+/** Por que não dá para falar com os amigos agora; vazio se está tudo bem. */
+function serverTrouble() {
+  const { state, message } = app.net.status;
+  return (
+    {
+      unset: "Falta o endereço do servidor. Coloque nos Ajustes.",
+      connecting: "Conectando ao servidor...",
+      replaced: "Este perfil de amigos foi aberto em outro PC. Aqui ele ficou parado.",
+      failed: message && `${message[0].toUpperCase()}${message.slice(1)}. Tentando de novo sozinho.`,
+    }[state] || ""
+  );
+}
+
+const profileArt = [
+  // Gato lunar
+  `<circle cx="32" cy="32" r="32" fill="#60579F"/>
+  <path d="M2 42Q8 26 31 15T60 19Q52 6 28 19T2 42" fill="#A597F0"/>
+  <path d="M31 3q0 5 5 6-5 0-5 5-1-5-5-5 4-1 5-6M7 27l1 3 3 1-3 1-1 3-1-3-3-1 3-1Z" fill="#F9F3FF"/>
+  <circle cx="55" cy="21" r="2" fill="#FFCCDF"/>
+  <g transform="rotate(-6 32 34)">
+    <path d="M15 59Q17 46 32 46T49 59Q32 69 15 59" fill="#211E47"/>
+    <path d="M22 62L19 51H45L42 62 32 58Z" fill="#8B79DB"/>
+    <path d="M11 30Q7 6 16 12L25 19Q32 17 39 19L48 12Q57 6 53 30C63 49 46 55 32 55S1 49 11 30" fill="#B19AE9"/>
+    <path d="M11 30Q7 6 16 12L25 19Q32 17 39 19L48 12Q56 7 52 30Q56 39 49 46Q31 57 13 46Q6 40 11 30" fill="#DFCCFF"/>
+    <path d="M15 17l7 6-8 4Zm34 0-7 6 8 4Z" fill="#D37EAD"/>
+    <path d="M13 35C14 26 23 25 32 27C41 25 50 26 51 35S45 49 32 49 12 45 13 35" fill="#171839"/>
+    <path d="M16 34Q18 27 31 29L23 33Q19 36 16 34" fill="#3B376A"/>
+    <path d="M23 34v4m18-4v4" stroke="#9EEDFF" stroke-width="4.5" stroke-linecap="round"/>
+    <path d="M28 41q2 3 4 0 2 3 4 0" fill="none" stroke="#FFF5FE" stroke-width="1.8" stroke-linecap="round"/>
+    <path d="M17 41h4m22 0h4" stroke="#F993B4" stroke-width="2" stroke-linecap="round"/>
+    <path d="M32 19l1.8 3 3.2 1-3.2 1.4-1.8 3-1.8-3L27 23l3.2-1Z" fill="#FEFBFF"/>
+    <path d="M32 52l5 5-5 5-5-5Z" fill="#FFC7D9"/>
+  </g>`,
+
+  // Raposa solar
+  `<circle cx="32" cy="32" r="32" fill="#8B475E"/>
+  <circle cx="34" cy="33" r="26" fill="#BC6173"/>
+  <path d="M33 4Q33 9 38 10Q33 10 33 15Q32 10 28 10Q32 9 33 4M5 24l1 3 3 1-3 1-1 3-1-3-3-1 3-1Z" fill="#FFDBBB"/>
+  <circle cx="57" cy="25" r="1.7" fill="#FFE7DB"/>
+  <g transform="rotate(6 32 34)">
+    <path d="M14 58Q16 46 32 46Q48 46 50 58Q32 70 14 58" fill="#24203A"/>
+    <path d="M16 55Q32 65 48 55L45 51H19Z" fill="#E28D85"/>
+    <path d="M12 30Q7 20 11 10Q20 10 26 20Q32 18 38 20Q44 10 53 10Q57 20 52 30L58 38L53 39 56 42Q50 48 40 51Q32 57 24 51Q14 48 8 42L11 39 6 38Z" fill="#FD916F"/>
+    <path d="M14 15Q15 16 22 24L15 28Q12 22 14 15M50 15Q49 16 42 24L49 28Q52 22 50 15" fill="#713649"/>
+    <path d="M13 31Q20 26 32 39Q44 26 51 31L58 38L53 39 56 42Q50 48 40 51Q32 57 24 51Q14 48 8 42L11 39 6 38Z" fill="#FFF0D9"/>
+    <path d="M17 37q4-6 8-1m14 0q4-5 8 1" fill="none" stroke="#341D37" stroke-width="3.2" stroke-linecap="round"/>
+    <path d="M28 39q4-2 8 0 0 3-4 4-4-1-4-4" fill="#341D37"/>
+    <path d="M28 45Q32 48 36 45" fill="none" stroke="#572F43" stroke-width="1.7" stroke-linecap="round"/>
+    <path d="M16 41h5m22 0h5" stroke="#F8948C" stroke-width="2.5" stroke-linecap="round"/>
+    <path d="M32 21q0 5 5 6-5 1-5 6-1-5-5-6 4-1 5-6" fill="#FFE6B4"/>
+    <path d="M32 53l4 4-4 4-4-4Z" fill="#FFE6B4"/>
+  </g>`,
+
+  // Coelho de gelo
+  `<circle cx="32" cy="32" r="32" fill="#365E9B"/>
+  <path d="M1 39Q9 22 36 17Q53 14 61 24Q53 19 36 21Q12 25 1 39" fill="#6097DB"/>
+  <path d="M10 17q0 4 4 5-4 1-4 5-1-4-4-5 3-1 4-5M55 24l1 3 3 1-3 1-1 3-1-3-3-1 3-1Z" fill="#DAFAFF"/>
+  <circle cx="52" cy="15" r="1.6" fill="#ACEEFF"/>
+  <g transform="rotate(-5 32 34)">
+    <path d="M15 59Q17 46 32 46T49 59Q32 69 15 59" fill="#16264D"/>
+    <path d="M16 56L25 62 32 57 39 62 48 56 42 51H22Z" fill="#4398D6"/>
+    <path d="M19 28C11 15 17 1 24 5Q29 8 30 25L35 26C34 11 38 4 45 6Q54 9 47 29Q57 33 53 46C48 59 16 59 11 46Q7 33 19 28" fill="#B5E2FF"/>
+    <path d="M19 28C11 15 17 1 24 5Q29 8 30 25L35 26C34 11 38 4 45 6Q54 9 47 29C64 59 0 59 19 28" fill="#E4F9FF"/>
+    <path d="M23 26Q17 10 22 10Q25 10 26 24Zm15-2Q40 10 44 11Q48 12 42 26Z" fill="#FFACCF"/>
+    <path d="M20 26Q32 19 44 27L41 30H23Z" fill="#E4F9FF"/>
+    <path d="M23 35v4m18-4v4" stroke="#19284D" stroke-width="4.2" stroke-linecap="round"/>
+    <path d="M30 41l2 2 2-2m-5 5 3-3 3 3" fill="none" stroke="#31355F" stroke-width="1.7" stroke-linecap="round"/>
+    <path d="M16 42h5m22 0h5" stroke="#F8A6C1" stroke-width="2.5" stroke-linecap="round"/>
+    <path d="M12 33Q6 34 7 41Q8 46 14 46V33ZM52 33Q58 34 57 41Q56 46 50 46V33Z" fill="#19284D"/>
+    <path d="M10 36v6m44-6v6" stroke="#87EBFF" stroke-width="2.7" stroke-linecap="round"/>
+    <path d="M32 52l5 5-5 5-5-5Z" fill="#97F3FF"/>
+  </g>`,
+
+  // Pinguim polar
+  `<circle cx="32" cy="32" r="32" fill="#367785"/>
+  <circle cx="32" cy="33" r="26" fill="#69B6B3"/>
+  <path d="M13 11q0 5 5 6-5 0-5 5-1-5-5-5 4-1 5-6M54 19l1 3 3 1-3 1-1 3-1-3-3-1 3-1Z" fill="#DDFFF9"/>
+  <circle cx="46" cy="9" r="2" fill="#AFFAE6"/>
+  <g transform="rotate(5 32 34)">
+    <path d="M12 57Q21 48 11 44C4 1 60 1 53 44Q43 48 52 57Q32 70 12 57" fill="#13243F"/>
+    <path d="M15 38Q16 24 23 21Q14 23 15 38" fill="#50719B"/>
+    <path d="M32 28C13 12 6 48 22 51Q32 55 42 51C58 48 51 12 32 28" fill="#EEFEFB"/>
+    <path d="M22 34v3" stroke="#12243D" stroke-width="4.3" stroke-linecap="round"/>
+    <path d="M38 37l6-3" stroke="#12243D" stroke-width="3" stroke-linecap="round"/>
+    <path d="M25 40L32 36 39 40 32 46Z" fill="#FAAC61"/>
+    <path d="M25 40L32 36 39 40 32 41Z" fill="#FFCF75"/>
+    <path d="M17 41h5m20 0h5" stroke="#FFA8AF" stroke-width="2.5" stroke-linecap="round"/>
+    <path d="M14 47Q32 56 50 47L52 54Q32 63 12 54Z" fill="#80EADB"/>
+    <path d="M32 51l5 5-5 5-5-5Z" fill="#FBF5D7"/>
+    <path d="M32 12q0 5 5 6-5 1-5 6-1-5-5-6 4-1 5-6" fill="#86E8E1"/>
+  </g>`
+];
+
+function pictogram(key,text,onclick,kind='',attrs={}){
+  const btn=button(text,onclick,kind,attrs);
+  btn.prepend(glyph(key));
+  return btn;
+}
+function iconAction(key,label,onclick,id){
+  return el('button',{type:'button',class:'solo','data-key':id,'aria-label':label,title:label,onclick},glyph(key));
+}
+function portrait(person){
+  const ids={ana:0,bruno:1,caio:2,duda:3};
+  const hash=[...String(person.id)].reduce((sum,c)=>sum+c.charCodeAt(0),0);
+  const i=Object.hasOwn(ids,person.id)?ids[person.id]:hash%profileArt.length;
+  const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
+  svg.setAttribute('viewBox','0 0 64 64');svg.setAttribute('aria-hidden','true');
+  svg.innerHTML=profileArt[i];
+  return el('span',{class:'portrait'},svg);
+}
+async function copyText(input){
+  let done=false;
+  try{await navigator.clipboard.writeText(input.value);done=true}catch{
+    input.select();try{done=document.execCommand('copy')}catch{}
+  }
+  toast(done?'Código copiado.':'Selecione o código e use Ctrl+C.',!done);
+  return done;
+}
+function ticket(){
+  const mine=el('input',{class:'ticket-code','aria-label':'Meu código de amigo',value:app.myCode||'',readOnly:true,'data-key':'my-code',onfocus:e=>e.target.select()});
+  const copy=iconAction('copy','Copiar código',async()=>{
+    if(!mine.value)return;
+    if(await copyText(mine)){
+      copy.replaceChildren(glyph('accept'));
+      setTimeout(()=>copy.replaceChildren(glyph('copy')),1700);
+    }
+  },'copy-code');
+  copy.disabled=!app.myCode;
+  const id=el('div',{class:'ticket'},
+    el('div',{class:'ticket-top'},el('span',{class:'ticket-brand'},'ASTERLINK'),el('strong',{class:'clip'},app.info.player_name||'Você')),
+    el('div',{class:'ticket-stub'},el('div',{class:'grow'},el('label',{},'Código de amigo',mine)),copy)
+  );
+  const statusIcon=glyph(app.info.visible?'eye':'offline');
+  const visible=el('input',{type:'checkbox',class:'switch',checked:app.info.visible,'data-key':'visible',
+    onchange:async()=>{
+      visible.disabled=true;
+      try{
+        await saveSettings({visible:visible.checked});
+        visible.checked=app.info.visible;
+        const stamp=document.querySelector('.presence-label .glyph');
+        if(stamp)stamp.replaceWith(glyph(visible.checked?'eye':'offline'));
+        netLabel();
+      }finally{visible.disabled=false}
+    }});
+  return el('aside',{class:'identity'},id,
+    el('p',{class:'side-copy'},'Compartilhe o código com quem você quer adicionar.'),
+    el('div',{class:'presence'},
+      el('label',{class:'presence-label'},statusIcon,'Aparecer online',visible),
+      el('p',{class:'muted'},'Quando você fica invisível, seu PC deixa de enviar arquivos aos amigos.')));
+}
+function addFriend(){
+  const theirs=el('input',{class:'input','aria-label':'Código de amigo',placeholder:'Ex. 7KQ2-9XMA-4TRD',maxLength:32,'data-key':'their-code',autocomplete:'off',spellcheck:false});
+  const ask=el('label',{class:'field'},'Código de amigo',theirs);
+  let send;
+  const add=async()=>{
+    const code=theirs.value.trim();
+    if(!code||send.disabled)return;
+    send.disabled=true;
+    const friend=await call('add_code',{code});
+    send.disabled=false;
+    if(!friend)return;
+    await refreshNetwork();
+    if(theirs.isConnected)modal('Pedido enviado',el('p',{},'Confirme com a outra pessoa se o número ',el('strong',{},friend.code),' aparece nos dois PCs.'),close=>[button('Entendi',close,'primary')]);
+  };
+  modal('Adicionar amigo',ask,close=>[button('Cancelar',close,'ghost'),send=pictogram('send','Enviar pedido',add,'primary',{disabled:true})]);
+  theirs.addEventListener('input',()=>send.disabled=!theirs.value.trim());
+  theirs.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();add()}});
+}
+function peopleHeading(label,number){
+  return el('h2',{class:'group-title'},label,number?el('span',{},number):null);
+}
+function friendsLive(){
+  const boxes=['server','requests','friends','outgoing'].map(id=>document.getElementById(id));
+  if(boxes.some(box=>!box))return;
+  const [server,requests,friends,outgoing]=boxes;
+  const {state}=app.net.status;
+  const trouble=serverTrouble();
+  swap(server,
+    trouble?el('p',{class:'notice '+(state==='connecting'?'':'error')},trouble):null,
+    state==='unset'?button('Abrir ajustes',()=>{settingsTab='profile';show('settings')},'primary'):null,
+    state==='replaced'?button('Usar neste PC',()=>call('reconnect'),'primary'):null);
+  const remove=(f,inFlight=false)=>()=>{
+    const text=inFlight?'O pedido para '+f.name+' será cancelado.':f.name+' deixará de ver seus modpacks.';
+    const label=inFlight?'Cancelar pedido':'Remover amigo';
+    modal(label,el('p',{},text),close=>[button('Voltar',close,'ghost'),button(label,async()=>{
+      close();await call('unfriend',{id:f.id});await refreshNetwork();
+    },'danger')]);
+  };
+  const options=f=>()=>{
+    const actions=el('div',{class:'person-actions'},
+      f.online?pictogram('ping','Testar conexão',()=>{closeModal();testLink(f)},'',{'data-key':'test:'+f.id}):null,
+      pictogram('remove','Remover amigo',remove(f),'danger',{'data-key':'del:'+f.id}));
+    modal(f.name,actions,close=>[button('Fechar',close,'ghost')]);
+  };
+  const answer=(r,accept)=>async()=>{
+    await call('answer_request',{id:r.id,accept});await refreshNetwork();
+    if(!app.net.requests.some(p=>p.id===r.id))toast(accept?r.name+' agora está na sua lista.':'Pedido recusado.');
+  };
+  const bio=(f,desc)=>el('div',{class:'person-copy'},el('div',{class:'person-name'},el('strong',{class:'clip'},f.name),el('span',{class:'friend-tag'},'#'+f.code)),desc);
+  const requestRows=app.net.requests.map(r=>el('article',{class:'person request'},
+    portrait(r),bio(r,el('p',{},'Confira se o número é o mesmo nos dois PCs.')),
+    el('div',{class:'people-tools'},
+      button('Recusar',answer(r,false),'ghost',{'data-key':'no:'+r.id}),
+      pictogram('accept','Aceitar',answer(r,true),'confirm',{'data-key':'yes:'+r.id}))));
+  const incomingFocused=requests.contains(document.activeElement);
+  swap(requests,requestRows.length?peopleHeading('Pedidos recebidos',String(requestRows.length)):null,requestRows);
+  const rows=[...app.net.friends].sort((a,b)=>Number(b.online)-Number(a.online)||a.name.localeCompare(b.name,'pt-BR')).map(f=>el('article',{class:'person'},portrait(f),
+    bio(f,el('p',{class:'presence-state '+(f.online?'here':'away')},f.online?'Online':'Offline')),
+    el('div',{class:'people-tools'},pictogram('packs','Modpacks',()=>friendPacks(f),'open-pack',{'data-key':'packs:'+f.id}),
+    iconAction('more','Opções de '+f.name,options(f),'extra:'+f.id))));
+  const hadFriendFocus=friends.contains(document.activeElement);
+  swap(friends,peopleHeading('Meus amigos',rows.length+' / 10'),rows.length?rows:el('p',{class:'vacant'},'Adicione um amigo pelo código para compartilhar modpacks.'));
+  const sent=app.net.outgoing.map(f=>el('article',{class:'person'},portrait(f),
+    bio(f,el('p',{class:'waiting'},glyph('clock'),'Aguardando resposta')),
+    button('Cancelar pedido',remove(f,true),'ghost withdraw',{'data-key':'del:'+f.id})));
+  const hadSentFocus=outgoing.contains(document.activeElement);
+  swap(outgoing,sent.length?peopleHeading('Pedidos enviados',String(sent.length)):null,sent);
+  if((hadFriendFocus&&!rows.length)||(hadSentFocus&&!sent.length)||(incomingFocused&&!requestRows.length))main.querySelector('.invite')?.focus({preventScroll:true});
+}
+async function saveSettings(changes){
+  const next={...app.info,...changes};
+  try{
+    await invoke('save_settings',{playerName:next.player_name,visible:next.visible,serverUrl:next.server_url});
+    app.info=await invoke('get_state');
+    return true;
+  }catch(error){toast(error,true);return false}
+}
+async function renderFriends(){
+  backdrop(null);
+  if(app.info.network_error){
+    swap(main,el('div',{class:'space-page'},el('h1',{},'Amigos'),el('p',{class:'notice error'},app.info.network_error)));
+    return;
+  }
+  app.myCode||=await call('my_code')||'';
+  if(app.view!=='friends')return;
+  const list=el('div',{class:'roster'},
+    el('div',{id:'server'}),el('section',{id:'requests'}),el('section',{id:'friends'}),el('section',{id:'outgoing'}));
+  const buttonAdd=pictogram('add','Adicionar amigo',addFriend,'primary invite');
+  swap(main,el('div',{class:'space-page social'},
+    el('div',{class:'page-title'},el('h1',{},'Amigos'),buttonAdd),
+    el('div',{class:'friends-layout'},list,ticket())));
+  friendsLive();
+}
+
+
+let settingsTab='audio';
+function renderSettings(){
+  backdrop(null);
+  const formName=el('input',{class:'input',id:'friend-name',value:app.info.player_name,maxLength:40,'data-key':'name'});
+  const url=el('input',{class:'input',id:'server-url',value:app.info.server_url,placeholder:'https://…workers.dev/sua-chave',maxLength:200,'data-key':'server',spellcheck:false});
+  const save=pictogram('save','Salvar alterações',async()=>{
+    save.disabled=true;
+    const ok=await saveSettings({player_name:formName.value.trim(),server_url:url.value.trim()});
+    if(ok){toast('Alterações salvas.');await refreshNetwork()}
+    changed();
+  },'primary',{disabled:true});
+  const changed=()=>save.disabled=!formName.value.trim()||(formName.value.trim()===app.info.player_name&&url.value.trim()===app.info.server_url);
+  [formName,url].forEach(field=>field.addEventListener('input',changed));
+  const profile=el('section',{class:'panel-content','aria-label':'Perfil e conexão'},
+    el('h2',{},'Perfil e conexão'),
+    el('label',{class:'pref-field'},el('span',{},glyph('user'),'Nome para os amigos'),formName),
+    el('label',{class:'pref-field'},el('span',{},glyph('server'),'Endereço do servidor'),url,
+      el('small',{},'Use o mesmo endereço dos seus amigos, com a chave de convite no fim. O servidor guarda os vínculos de amizade e os modpacks cifrados.')),
+    save);
+  const shortcut=(label,keys,pad)=>el('div',{class:'binding'},el('span',{},label),el('div',{},keys.map(k=>el('kbd',{},k))),pad?el('kbd',{},pad):null);
+  const keys=el('section',{class:'panel-content','aria-label':'Controles'},el('h2',{},'Controles'),
+    el('div',{class:'binding cap'},el('span',{},'Ação'),el('span',{},'Teclado'),el('span',{},'Controle')),
+    shortcut('Navegar',['←','↑','↓','→'],'Direcional'),shortcut('Selecionar',['Enter'],'A'),shortcut('Voltar',['Esc'],'B'),
+    shortcut('Trocar de aba',['Q','E'],'LB / RB'),shortcut('Favoritar',['F'],'X'),shortcut('Buscar jogos',['Ctrl','K']),shortcut('Tela cheia',['F11']));
+  const about=el('section',{class:'panel-content about','aria-label':'Sobre'},el('h2',{},'Sobre'),
+    el('img',{src:document.querySelector('.brand img').src,alt:''}),el('h3',{},'ASTERLINK'),el('p',{},'Versão 0.1 · Rosa Astral'),
+    el('p',{},'Inspirado no r2modman de ebkr, sob licença MIT. Mods e capas vêm da Thunderstore.'),
+    window.PREVIA?el('p',{},'Prévia com dados simulados. Os jogos e mods do seu PC não são alterados.'):null);
+  const sound=station.controls();
+  sound.classList.add('panel-content');
+  sound.classList.remove('card');
+  sound.setAttribute('aria-label','Som e movimento');
+  const volume=sound.querySelector('.volume-row');
+  const decorate=(row,key)=>{
+    const text=row.querySelector('label')||row;
+    const drawing=glyph(key); if(key==='motion')drawing.classList.remove('motion'); text.prepend(drawing);
+  };
+  decorate(volume,'volume');
+  const toggles=sound.querySelectorAll('.pref');
+  ['wave','motion','cinema'].forEach((key,i)=>decorate(toggles[i],key));
+  const replay=sound.querySelector('.replay');
+  replay.prepend(glyph('play'));
+  sound.insertBefore(el('div',{class:'preview-open'},el('div',{},el('img',{alt:'',src:document.querySelector('.brand img').src}),el('span',{},'ASTERLINK')),replay),toggles[0]);
+  const pages=[['audio','headphones','Som e movimento',sound],['profile','profile','Perfil e conexão',profile],['keys','pad','Controles',keys],['about','info','Sobre',about]];
+  const rail=el('div',{class:'preferences-list','aria-label':'Seções de ajustes',role:'group'});
+  function select(tab){
+    settingsTab=tab;
+    pages.forEach(([key,,,panel],index)=>{
+      const pick=rail.children[index];
+      panel.hidden=key!==tab;
+      if(key===tab)pick.setAttribute('aria-current','true');else pick.removeAttribute('aria-current');
+    });
+  }
+  for(const [key,icon,name,panel] of pages){
+    panel.id='options-'+key;
+    const pick=pictogram(icon,name,()=>select(key),'choice',{'data-key':'section:'+key,'aria-controls':panel.id});
+    rail.append(pick);
+  }
+  select(settingsTab);
+  swap(main,el('div',{class:'space-page preferences'},
+    el('div',{class:'page-title'},el('h1',{},'Ajustes')),
+    el('div',{class:'settings-layout'},rail,el('div',{class:'preference-body'},pages.map(p=>p[3])))));
+}
+
+
+
+/* ---------- teclado e controle ---------- */
+
+function focusable(scope) {
+  return [...scope.querySelectorAll("button:not(:disabled), input, select")].filter((n) => n.getClientRects().length);
+}
+
+const scope = () => modalRoot.querySelector(".modal") || document.body;
+
+function focusFirst() {
+  (focusable(modalRoot)[0] || focusable(main)[0] || focusable(document.body)[0])?.focus({ preventScroll: true });
+}
+
+/** Vai para o controle mais próximo na direção pedida. */
+function move(dx, dy) {
+  const current = document.activeElement;
+  if (!current || current === document.body || !scope().contains(current)) return focusFirst();
+  // Entre o menu e o painel, ir direto para onde a pessoa espera.
+  if (dx > 0 && current.closest(".menu") && !matchMedia("(max-width:760px)").matches) {
+    const first = focusable(document.getElementById("pane"))[0];
+    if (first) return first.focus();
+  }
+  if(dx && current.type==="range"){
+    current.value=Number(current.value)+dx*5;
+    current.dispatchEvent(new Event("input"));current.dispatchEvent(new Event("change"));return;
+  }
+  if(dx && current.tagName==="SELECT"){step(current,dx);return}
+  if (dx && current.matches('.shelf .tile')) {
+    const neighbor = current.parentNode[dx>0?'nextElementSibling':'previousElementSibling']?.querySelector('.tile');
+    if(neighbor && Math.abs(neighbor.offsetTop-current.offsetTop)<3 &&
+      Math.abs(neighbor.getBoundingClientRect().top-current.getBoundingClientRect().top)<4) return neighbor.focus();
+  }
+  const from = current.getBoundingClientRect();
+  let best = null;
+  let bestScore = Infinity;
+  for (const node of focusable(scope())) {
+    if (node === current) continue;
+    const to = node.getBoundingClientRect();
+    // Distância entre as bordas no sentido do movimento e desalinhamento no outro eixo.
+    const ahead = dx > 0 ? to.left - from.right : dx < 0 ? from.left - to.right : dy > 0 ? to.top - from.bottom : from.top - to.bottom;
+    if (ahead < -4) continue;
+    const gap = dx
+      ? Math.max(0, to.top - from.bottom, from.top - to.bottom)
+      : Math.max(0, to.left - from.right, from.left - to.right);
+    const drift = dx
+      ? Math.abs(to.top + to.height / 2 - (from.top + from.height / 2))
+      : Math.abs(to.left + to.width / 2 - (from.left + from.width / 2));
+    const score = Math.max(0, ahead) + gap * 4 + drift * 0.3;
+    if (score < bestScore) {
+      best = node;
+      bestScore = score;
+    }
+  }
+  if (dx < 0 && current.closest(".pane") && !best?.closest(".pane")) {
+    best = main.querySelector(".entry.current") || best;
+  }
+  if (best) {
+    best.focus({ preventScroll: true });
+    best.scrollIntoView({ block: "nearest", inline: "nearest", behavior: motionAllowed() ? "smooth" : "instant" });
+  }
+}
+
+const isText = (node) => node?.tagName === "INPUT" && !["checkbox", "radio","range"].includes(node.type);
+
+function step(select, delta) {
+  const next = (select.selectedIndex + delta + select.options.length) % select.options.length;
+  select.selectedIndex = next;
+  select.dispatchEvent(new Event("change"));
+}
+
+function activate() {
+  const node = document.activeElement;
+  if (!node || node === document.body) return focusFirst();
+  if (node.tagName === "SELECT") step(node, 1);
+  else if (isText(node)) toast("Para escrever, use o teclado.");
+  else node.click();
+}
+
+function favoriteFocused(){
+  document.activeElement?.closest('.poster')?.querySelector('.fav')?.click();
+}
+function hints(pad) {
+  document.body.classList.toggle("using-pad",pad);
+  const games=app.view==='games';
+  const list=pad?[["✚","Mover"],["A","Abrir"],games?["X","Favoritar"]:["B","Voltar"],["LB RB","Abas"]]:
+     games?[["← ↑ ↓ →","Mover"],["Enter","Abrir"],["F","Favoritar"],["Ctrl K","Buscar"]]:
+      [["← ↑ ↓ →","Mover"],["Enter","Selecionar"],["Esc","Voltar"],["Q E","Abas"]];
+  document.getElementById("hints").replaceChildren(...list.map(([key,label])=>el("span",{},el("b",{},key),label)));
+}
+
+
+async function toggleFullscreen() {
+  const current = window.__TAURI__.window.getCurrentWindow();
+  await current.setFullscreen(!(await current.isFullscreen()));
+}
+
+function onKey(event) {
+  if(!closeModal && app.view==='games' && (event.ctrlKey||event.metaKey) && event.key.toLowerCase()==='k'){
+    event.preventDefault();
+    const field=main.querySelector('[data-key="game-search"]');
+    field?.focus();field?.select();main.scrollTop=0;return;
+  }
+  if(event.key==='Escape' && !closeModal && app.view==='games' && app.gameFilter){
+    const search=main.querySelector('[type=search]');
+    if(search){event.preventDefault();search.value='';search.dispatchEvent(new Event('input'));search.focus();station.play('back');return}
+  }
+  if(!closeModal&&event.key.toLowerCase()==='f'&&!event.ctrlKey&&!event.altKey&&!event.metaKey&&!event.repeat&&!isText(document.activeElement)&&document.activeElement.closest('.poster')){
+    event.preventDefault();favoriteFocused();return;
+  }
+  if(closeModal && event.key==='Tab'){
+    const fields=focusable(scope());
+    if(fields.length){
+      event.preventDefault();
+      fields[(fields.indexOf(document.activeElement)+(event.shiftKey?-1:1)+fields.length)%fields.length].focus();
+    }
+    return;
+  }
+  if (document.body.classList.contains("using-pad")) hints(false);
+  const node = document.activeElement;
+  const typing = isText(node);
+  const arrows = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] };
+  if (arrows[event.key]) {
+    const [dx, dy] = arrows[event.key];
+    if(node?.type==='range'||(node?.tagName==='SELECT' && !event.altKey)||(typing && dx))return;
+    event.preventDefault();
+    if (node?.tagName === "SELECT" && dx) step(node, dx);
+    else move(dx, dy);
+  } else if (event.key === "Escape" || (event.key === "Backspace" && !typing)) {
+    event.preventDefault();
+    goBack();
+  } else if (event.key === "Enter" && node?.type === "checkbox") {
+    node.click();
+  } else if (event.key === "F11") {
+    event.preventDefault();
+    toggleFullscreen();
+  } else if (!typing && !event.ctrlKey && !event.altKey && /^[qe]$/i.test(event.key)) {
+    changeTab(event.key.toLowerCase() === "q" ? -1 : 1);
+  }
+}
+
+const PAD = { 0: activate,2:favoriteFocused, 1: goBack, 4: () => changeTab(-1), 5: () => changeTab(1), 12: () => move(0, -1), 13: () => move(0, 1), 14: () => move(-1, 0), 15: () => move(1, 0) };
+const held = new Map();
+
+function pollPad(now) {
+  const pad = [...(navigator.getGamepads?.() || [])].find(Boolean);
+  // Com o jogo na frente, os botões não podem mexer no launcher.
+  if (pad && document.hasFocus()) {
+    const down = new Set(pad.buttons.flatMap((b, i) => (b.pressed && PAD[i] ? [i] : [])));
+    const [x = 0, y = 0] = pad.axes;
+    if (x < -0.55) down.add(14);
+    if (x > 0.55) down.add(15);
+    if (y < -0.55) down.add(12);
+    if (y > 0.55) down.add(13);
+    for (const index of down) {
+      const next = held.get(index);
+      if (next !== undefined && (now < next || index < 12)) continue;
+      if (!document.body.classList.contains("using-pad")) hints(true);
+      held.set(index, now + (next === undefined ? 380 : 120));
+      if(station.open())station.hide(true);else PAD[index]();
+    }
+    for (const index of [...held.keys()]) if (!down.has(index)) held.delete(index);
+  } else if (pad) {
+    // Ao voltar o foco, um botão ainda apertado não conta como novo.
+    pad.buttons.forEach((b, i) => b.pressed && held.set(i, Infinity));
+  }
+  requestAnimationFrame(pollPad);
+}
+
+/* ---------- início ---------- */
+
+function netLabel() {
+  const node = document.getElementById("netstate");
+  const { state } = app.net.status;
+  const trouble = { unset: "○ Sem servidor", connecting: "○ Conectando...", replaced: "○ Aberto em outro PC", failed: "○ Sem conexão com o servidor" }[state];
+  if (app.info.network_error) node.textContent = "Rede indisponível";
+  else if (trouble) node.textContent = trouble;
+  else if (!app.info.visible) node.textContent = "○ Invisível";
+  else {
+    const online=app.net.friends.filter(f=>f.online).length;
+    node.textContent = online+' '+(online===1?'amigo online':'amigos online');
+  }
+  node.classList.toggle('connected',!trouble&&!app.info.network_error&&app.info.visible);
+}
+
+function clock() {
+  document.getElementById("clock").textContent = new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+}
+
+async function refreshNetwork() {
+  if (app.info.network_error) return netLabel();
+  const before = app.net.requests.length;
+  app.net = await invoke("network");
+  const requests = app.net.requests;
+  const badge = document.getElementById("badge");
+  badge.hidden = !requests.length;
+  badge.textContent = requests.length;
+  if (app.networkReady && requests.length > before) toast(`${requests.at(-1).name} quer ser seu amigo. Veja em Amigos.`);
+  app.networkReady = true;
+  netLabel();
+  if (app.view === "friends") friendsLive();
+}
+
+async function start() {
+  for (const nav of document.querySelectorAll(".nav")) {
+    nav.addEventListener("click", () => show(nav.dataset.view));
+  }
+  document.getElementById("fullscreen").addEventListener("click", toggleFullscreen);
+  document.addEventListener("keydown", onKey);
+  document.addEventListener("mousedown", () => hints(false));
+  hints(false);
+  clock();
+  setInterval(clock, 10000);
+  requestAnimationFrame(pollPad);
+  await listen("net-changed", () => refreshNetwork().catch(() => {}));
+  await listen("progress", ({ payload: [done, total, name] }) => {
+    const box = document.getElementById("progress");
+    box.hidden = false;
+    box.querySelector(".progress-text").textContent = `Instalando ${done + 1} de ${total}: ${name}`;
+    box.querySelector(".progress-fill").style.width = `${(done / total) * 100}%`;
+  });
+  await listen("progress-end", () => {
+    if (!app.busy) document.getElementById("progress").hidden = true;
+  });
+  await listen("synced", ({ payload: [game, profile, result] }) => {
+    tellSync(profile, result);
+    if (app.view === "game" && app.game?.id === game && app.profile === profile && app.panel === "installed" && !closeModal) renderPanel();
+  });
+  await listen("sync-failed", ({ payload: [profile, message] }) => toast(`"${profile}": ${message}`, true));
+  app.info = await invoke("get_state");
+  await refreshNetwork();
+  show("games");
+}
+
+/* Sons locais. Não há reprodução ao passar o mouse. */
+const station=(()=>{
+  const read=(key,initial)=>{try{return localStorage.getItem('aster:'+key)??initial}catch{return initial}};
+  const save=(key,value)=>{try{localStorage.setItem('aster:'+key,value)}catch{}};
+  const sounds=Object.fromEntries(Object.entries(CLIPS).map(([key,url])=>[key,new Audio(url)]));
+  let muted=read('muted','0')==='1',level=Math.max(0,Math.min(100,Number(read('level','62'))||0));
+  let intro=read('intro','1')==='1';
+  const soundButton=document.querySelector('#audio-switch');
+  const splash=document.getElementById('splash');
+  const skip=document.getElementById('skip');
+  const logo=document.querySelector('.brand');
+  const regions=['topbar','main','hints','modal-root'].map(id=>document.getElementById(id));
+  glyphs.volume='<path d="M3 9h4l5-4v14l-5-4H3zM16 8a6 6 0 0 1 0 8M19 5a10 10 0 0 1 0 14"/>';
+  glyphs.silent='<path d="M3 9h4l5-4v14l-5-4H3zM16 9l6 6m0-6-6 6"/>';
+  let timer,prior,returning=false,lastSound=null;
+  const sync=()=>{
+    for(const sound of Object.values(sounds)){sound.volume=muted?0:level/100;if(muted || !level)sound.pause()}
+    const on=!muted&&level>0;
+    soundButton.title=on?'Silenciar efeitos':'Ativar efeitos';
+    soundButton.setAttribute('aria-label',soundButton.title);
+    soundButton.replaceChildren(glyph(on?'volume':'silent'));
+    const output=document.querySelector('#sfx-val');
+    if(output){
+      output.textContent=muted?'Mudo':level+'%';
+      document.querySelector('#sfx-volume').value=level;
+      document.querySelector('#sfx-toggle').checked=on;
+    }
+    save('level',level);save('muted',muted?'1':'0');
+  }
+  function play(type){
+    if(muted||!level||document.hidden)return;
+    const sound=sounds[type];
+    if(!sound)return;
+    if(type!=='start' && lastSound && lastSound!==sound && lastSound!==sounds.start) lastSound.pause();
+    lastSound=sound;
+    sound.currentTime=0;
+    sound.play().catch(()=>{});
+  }
+  const toggle=()=>{
+    if(!level){level=50;muted=false}else muted=!muted;
+    sync();if(!muted)play('tap');
+  }
+  soundButton.onclick=toggle;
+  sync();
+  const sky=splash.querySelector('.cosmos');
+  let seed=111;
+  const random=()=>((seed=(seed*16807)%2147483647)/2147483647);
+  for(let i=0;i<178;i++){
+    const dot=el('i',{style:'left:'+random()*100+'%;top:'+random()*100+'%;--dot:'+(i%15===0?6:random()*1.85+.5)+'px;opacity:'+(random()*.69+.24)});
+    sky.append(dot);
+  }
+  const hide=(skipped=false)=>{
+    if(splash.hidden)return;
+    clearTimeout(timer);
+    document.body.classList.remove('preparing');
+    splash.hidden=true;
+    document.body.classList.remove('opening');
+    if(skipped)sounds.start.pause();
+    regions.forEach(n=>n.inert=false);
+    const target=returning?prior:(main.querySelector('.poster .tile,.catalog .tile')||main.querySelector('input,button'));
+    if(target?.isConnected)target.focus({preventScroll:true});
+  };
+  function showIntro(manual=false){
+    if(!motionAllowed() || (!manual&&!intro) || !splash.hidden || closeModal)return;
+    returning=manual;prior=document.activeElement;
+    regions.forEach(n=>n.inert=true);
+    document.body.classList.add('opening');
+    splash.hidden=false;
+    skip.focus({preventScroll:true});
+    const light=()=>{
+      if(splash.hidden)return;
+      document.body.classList.remove('preparing');
+      play('start');
+      clearTimeout(timer);
+      timer=setTimeout(()=>hide(),3000);
+    };
+    if(manual)light();
+    else {
+      document.body.classList.add('preparing');
+      timer=setTimeout(()=>hide(),4800);
+      let previous,stable=0;
+      const ready=now=>{
+        if(!document.body.classList.contains('preparing'))return;
+        stable=previous!==undefined&&now-previous<120?stable+1:0;
+        if(stable>=2){light();return}
+        previous=now;
+        requestAnimationFrame(ready);
+      };
+      requestAnimationFrame(ready);
+    }
+  }
+  splash.addEventListener('animationend',e=>{if(e.animationName==='liftVeil')hide()});
+  splash.onclick=()=>hide(true);
+  document.addEventListener('keydown',e=>{
+    if(splash.hidden)return;
+    if(e.key==='Tab'){e.preventDefault();return}
+    if(!e.altKey&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey){
+      e.preventDefault();e.stopImmediatePropagation();hide(true);
+    }
+  },true);
+  logo.onclick=()=>{if(motionAllowed())showIntro(true);else show('games')};
+  const motionLabels=()=>{
+    logo.title=motionAllowed()?'Rever abertura':'Biblioteca';
+    logo.setAttribute('aria-label','ASTERLINK · '+logo.title);
+    document.querySelectorAll('.replay').forEach(n=>n.disabled=!motionAllowed());
+    const preference=document.querySelector('#motion-pref');
+    if(preference){preference.disabled=systemMotion.matches;preference.checked=motionAllowed()}
+    if(!motionAllowed())hide(true);
+  };
+  systemMotion.addEventListener('change',motionLabels);motionLabels();
+  document.addEventListener('keydown',()=>document.body.classList.add('keyboard'),true);
+  document.addEventListener('pointerdown',()=>document.body.classList.remove('keyboard'),true);
+  function controls(){
+    const volume=el('input',{type:'range',id:'sfx-volume',min:'0',max:'100',value:level,'aria-label':'Volume dos efeitos',
+      oninput:e=>{level=Number(e.target.value);muted=level===0;sync()},onchange:()=>play('tap')});
+    const toggleSwitch=(label,checked,fn,id='')=>el('label',{class:'row spread pref'},label,el('input',{type:'checkbox',class:'switch',id,checked,onchange:fn}));
+    const playAgain=button('Rever abertura',()=>showIntro(true),'replay',{disabled:!motionAllowed()});
+    const motion=toggleSwitch('Animações',motionAllowed(),e=>{
+      userPaused=!e.target.checked;save('paused',userPaused?'1':'0');reflectMotion();motionLabels();
+    },'motion-pref');
+    motion.lastChild.disabled=systemMotion.matches;
+    return el('section',{class:'card sound-prefs'},
+      el('h2',{},'Som e movimento'),
+      toggleSwitch('Efeitos sonoros',!muted&&!!level,toggle,'sfx-toggle'),
+      el('div',{class:'volume-row'},el('label',{htmlFor:'sfx-volume'},'Volume'),volume,el('output',{id:'sfx-val',htmlFor:'sfx-volume'},muted?'Mudo':level+'%')),
+      motion,systemMotion.matches?el('p',{class:'muted small'},'O sistema está configurado para reduzir o movimento.'):null,
+      toggleSwitch('Mostrar abertura ao iniciar',intro,e=>{intro=e.target.checked;save('intro',intro?'1':'0')}),
+      playAgain
+    );
+  }
+  document.addEventListener('click',e=>{
+    const btn=e.target.closest('button');
+    if(!btn||btn.disabled||btn.closest('#splash')||btn.matches('#audio-switch,.replay,.brand,.fav'))return;
+    if(btn.matches('.tile,.play'))play('enter');
+    else if(btn.matches('.scenes button:not(.motion),.nav'))play('slide');
+    else if(btn.dataset.key==='Voltar'||btn.matches('.ghost'))play('back');
+    else play('tap');
+  },true);
+  document.addEventListener('change',e=>{
+    if(e.target.matches('.switch:not(#sfx-toggle),select'))play(e.target.type==='checkbox'&&!e.target.checked?'back':'tap');
+  });
+  return {play,showIntro,hide,controls,motionLabels,open:()=>!splash.hidden};
+})();
+
+station.showIntro();
+start().catch((error) => toast(error, true));

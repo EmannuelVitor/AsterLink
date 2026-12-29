@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>ASTERLINK: crie o seu servidor de amigos</title>
+<style>
+  @page { size: A4; margin: 16mm 16mm 18mm; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 11pt/1.5 "Segoe UI", system-ui, sans-serif; color: #1a1d33; }
+  header { border-bottom: 3px solid #e2709a; padding-bottom: 10px; margin-bottom: 14px; }
+  header b { font-size: 10pt; letter-spacing: .28em; color: #b8497a; }
+  h1 { font: 400 24pt/1.15 Georgia, serif; margin: 4px 0 6px; }
+  h2 { font-size: 13pt; margin: 16px 0 6px; break-after: avoid; }
+  h2 span { display: inline-block; width: 22px; height: 22px; margin-right: 8px; border-radius: 50%; background: #e2709a; color: #fff; font-size: 10.5pt; text-align: center; line-height: 22px; }
+  p { margin: 5px 0; }
+  ul { margin: 5px 0; padding-left: 20px; }
+  li { margin: 2px 0; }
+  pre { margin: 6px 0; padding: 8px 11px; background: #11162e; color: #fff; border-radius: 6px; font: 10pt/1.45 Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; break-inside: avoid; }
+  code { font: 10pt Consolas, monospace; background: #f1eef7; border-radius: 3px; padding: 0 3px; overflow-wrap: anywhere; }
+  .nota { margin: 8px 0; padding: 8px 11px; border-left: 4px solid #8f7cf0; background: #f4f2fd; break-inside: avoid; }
+  table { border-collapse: collapse; width: 100%; margin: 6px 0; break-inside: avoid; }
+  td, th { border: 1px solid #d9d6e8; padding: 5px 8px; text-align: left; vertical-align: top; }
+  th { background: #f4f2fd; }
+  section { break-inside: avoid; }
+</style>
+</head>
+<body>
+<header>
+  <b>ASTERLINK</b>
+  <h1>Crie o seu servidor de amigos</h1>
+  <p>Leva uns 15 minutos, uma vez só, e apenas uma pessoa do grupo precisa fazer. É de graça, usando o plano gratuito da Cloudflare.</p>
+</header>
+
+<p>O servidor guarda quem é amigo de quem e a última versão de cada modpack compartilhado. Nomes, listas de mods, configurações e arquivos vão cifrados: quem cuida do servidor não consegue lê-los. O servidor é <b>seu</b> e só entra quem tiver a chave que você criar.</p>
+
+<section>
+<h2><span>1</span>O que você precisa</h2>
+<ul>
+  <li>Um e-mail, para criar a conta gratuita da Cloudflare.</li>
+  <li><b>Node.js</b>, versão LTS: baixe em <code>https://nodejs.org</code> e instale clicando em avançar até o fim.</li>
+  <li>O arquivo <b>AsterLink-servidor.zip</b>, baixado da mesma página do GitHub em que você pegou o app (em <i>Releases</i>).</li>
+</ul>
+</section>
+
+<section>
+<h2><span>2</span>Crie a conta na Cloudflare</h2>
+<p>Entre em <code>https://dash.cloudflare.com/sign-up</code>, cadastre-se e confirme o e-mail que eles mandarem. Não é preciso cadastrar cartão.</p>
+</section>
+
+<section>
+<h2><span>3</span>Abra a pasta do servidor</h2>
+<p>Extraia o <code>AsterLink-servidor.zip</code> (botão direito → <i>Extrair tudo</i>). Abra a pasta extraída, clique com o botão direito num espaço vazio e escolha <i>Abrir no Terminal</i>. Os próximos comandos são colados nessa janela, um de cada vez, com Enter depois de cada um.</p>
+</section>
+
+<section>
+<h2><span>4</span>Entre na sua conta</h2>
+<pre>npx.cmd wrangler@4 login</pre>
+<p>Na primeira vez ele pergunta se pode instalar o <code>wrangler</code>: digite <code>y</code>. O navegador abre; clique em <b>Allow</b> e volte para o terminal.</p>
+</section>
+
+<section>
+<h2><span>5</span>Publique o servidor</h2>
+<pre>npx.cmd wrangler@4 deploy</pre>
+<p>Se ele pedir um nome para o seu endereço <code>workers.dev</code>, escolha um (só letras, números e hífen). No fim aparece o endereço do servidor, parecido com:</p>
+<pre>https://asterlink-server.SEU-NOME.workers.dev</pre>
+<p>Copie e guarde. Um endereço recém-criado pode levar alguns minutos para começar a responder.</p>
+</section>
+
+<section>
+<h2><span>6</span>Crie a chave de convite</h2>
+<p>A chave é a senha do seu grupo. Sem ela, o servidor não aceita ninguém. Gere uma:</p>
+<pre>node -p "require('crypto').randomBytes(18).toString('base64url')"</pre>
+<p>Copie o resultado. Depois rode o comando abaixo e, quando ele pedir o valor, cole a chave (botão direito cola) e aperte Enter:</p>
+<pre>npx.cmd wrangler@4 secret put CHAVE</pre>
+</section>
+
+<section>
+<h2><span>7</span>Monte o endereço completo</h2>
+<p>Junte o endereço do passo 5, uma barra e a chave do passo 6:</p>
+<pre>https://asterlink-server.SEU-NOME.workers.dev/SUA-CHAVE</pre>
+<p class="nota">Esse endereço é o convite. Mande só para os seus amigos, em conversa privada. Quem o tiver consegue usar o seu servidor.</p>
+</section>
+
+<section>
+<h2><span>8</span>Configure o app, em cada PC</h2>
+<ul>
+  <li>Baixe e instale o <b>AsterLink-instalar.exe</b>. Se o Windows avisar que o programa é desconhecido, clique em <i>Mais informações</i> → <i>Executar assim mesmo</i> (o programa não tem assinatura digital paga).</li>
+  <li>Abra <b>Ajustes → Perfil e conexão</b>, cole o endereço completo em <b>Endereço do servidor</b> e clique em <b>Salvar alterações</b>.</li>
+</ul>
+</section>
+
+<section>
+<h2><span>9</span>Adicionem-se como amigos</h2>
+<ul>
+  <li>Na aba <b>Amigos</b>, um manda o seu código (<code>XXXX-XXXX-XXXX</code>) e o outro clica em <b>Adicionar amigo</b>, cola o código e envia o pedido.</li>
+  <li>Quem recebe o pedido confere se o número de 6 dígitos é igual nos dois PCs e aceita.</li>
+  <li>Quem tem o modpack liga <b>Perfil → Compartilhar com amigos</b>.</li>
+  <li>Os outros abrem <b>Modpacks dos amigos</b> e clicam em <b>Seguir</b>.</li>
+</ul>
+<p>Cada pessoa pode ter até 10 amigos.</p>
+</section>
+
+<section>
+<h2>Opcional: seus amigos baixarem o instalador do seu servidor</h2>
+<p>Coloque o <code>AsterLink-instalar.exe</code> dentro da pasta <code>publico</code>, rode de novo <code>npx.cmd wrangler@4 deploy</code> e mande o link:</p>
+<pre>https://asterlink-server.SEU-NOME.workers.dev/baixar/SUA-CHAVE</pre>
+<p>Depois de instalar, eles ainda precisam colar o endereço completo em Ajustes → Perfil e conexão.</p>
+</section>
+
+<section>
+<h2>Se algo der errado</h2>
+<table>
+  <tr><th>O que aparece</th><th>O que fazer</th></tr>
+  <tr><td>“o servidor recusou a chave”</td><td>O endereço colado está incompleto ou a chave mudou. Copie o endereço completo de novo.</td></tr>
+  <tr><td>“o dono do servidor ainda não criou a chave de convite”</td><td>Faça o passo 6.</td></tr>
+  <tr><td>“não deu para falar com o servidor”</td><td>Confira a internet e o endereço. Se acabou de publicar, espere alguns minutos.</td></tr>
+  <tr><td>“use um endereço que comece com https://”</td><td>Confira se o endereço começa com <code>https://</code> e não tem espaços.</td></tr>
+  <tr><td>“o servidor atingiu o limite de hoje”</td><td>O plano gratuito zera o limite diário às 21h (horário de Brasília).</td></tr>
+</table>
+</section>
+
+<section>
+<h2>Trocar a chave ou apagar o servidor</h2>
+<p>A chave vazou? Repita os passos 6 e 7 e mande o endereço novo aos amigos. Quem tiver só a chave antiga não entra mais.</p>
+<p>Para apagar o servidor e tudo que ele guarda:</p>
+<pre>npx.cmd wrangler@4 delete</pre>
+</section>
+</body>
+</html>

@@ -1,0 +1,9 @@
+dist/
+server/build/
+server/.wrangler/
+node_modules/
+target/
+.superpowers/
+server/publico/*.exe
+server/convite.txt
+server/.dev.vars

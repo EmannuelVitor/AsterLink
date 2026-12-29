@@ -1,0 +1,712 @@
+//! Comandos chamados pela tela. Todos rodam fora da thread da janela.
+
+use crate::state::AppState;
+use anyhow::{anyhow, bail, Context};
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+use modlink_core::catalog::{Catalog, Game};
+use modlink_core::manager::{self, Outcome, Recipe};
+use modlink_core::net::{FriendRequest, FriendView, PackInfo, Probe, Status};
+use modlink_core::pack::Pack;
+use modlink_core::profile::{self, InstalledMod, Profile};
+use modlink_core::store::{version_key, Page, Query, Want};
+use modlink_core::sync::{Follow, Report};
+use modlink_core::{code, detect, launch};
+use serde::Serialize;
+use std::sync::Arc;
+use tauri::State;
+
+type Reply<T> = Result<T, String>;
+
+fn text(error: anyhow::Error) -> String {
+    format!("{error:#}")
+}
+
+fn supported<'a>(catalog: &'a Catalog, id: &str) -> anyhow::Result<&'a Game> {
+    let game = catalog
+        .game(id)
+        .ok_or_else(|| anyhow!("jogo desconhecido"))?;
+    if !game.loader.supported() {
+        bail!("o carregador {} ainda não é suportado", game.loader.label());
+    }
+    Ok(game)
+}
+
+fn open_profile(state: &AppState, game: &str, name: &str) -> anyhow::Result<(Arc<Catalog>, Profile)> {
+    let catalog = state.catalog()?;
+    supported(&catalog, game)?;
+    let profile = Profile::open(&state.data, game, name)?;
+    Ok((catalog, profile))
+}
+
+#[derive(Serialize)]
+pub struct AppInfo {
+    player_name: String,
+    visible: bool,
+    server_url: String,
+    network_error: Option<String>,
+    steam_found: bool,
+}
+
+#[tauri::command(async)]
+pub fn get_state(state: State<AppState>) -> AppInfo {
+    let settings = state.settings.lock().unwrap().clone();
+    AppInfo {
+        player_name: settings.player_name,
+        visible: settings.visible,
+        server_url: settings.server_url,
+        network_error: state.network.as_ref().err().cloned(),
+        steam_found: detect::steam_root().is_some(),
+    }
+}
+
+#[tauri::command(async)]
+pub fn save_settings(
+    state: State<AppState>,
+    player_name: String,
+    visible: bool,
+    server_url: String,
+) -> Reply<()> {
+    let name: String = player_name.trim().chars().take(40).collect();
+    if name.is_empty() {
+        return Err("escolha um nome".into());
+    }
+    let server = server_url.trim().to_string();
+    if server.len() > 200 {
+        return Err("endereço grande demais".into());
+    }
+    if let Ok(network) = &state.network {
+        // Primeiro o endereço: se for inválido, nada é salvo.
+        if state.settings.lock().unwrap().server_url != server {
+            network.set_server(&server).map_err(text)?;
+        }
+        network.set_name(&name);
+        network.set_visible(visible);
+    }
+    {
+        let mut settings = state.settings.lock().unwrap();
+        settings.player_name = name;
+        settings.visible = visible;
+        settings.server_url = server;
+    }
+    state.save_settings().map_err(text)
+}
+
+/// Volta a conectar quando a mesma identidade tinha aberto em outro PC.
+#[tauri::command(async)]
+pub fn reconnect(state: State<AppState>) -> Reply<()> {
+    let server = state.settings.lock().unwrap().server_url.clone();
+    state.network().map_err(text)?.set_server(&server).map_err(text)
+}
+
+#[derive(Serialize)]
+pub struct GameView {
+    id: String,
+    name: String,
+    cover: String,
+    loader: String,
+    supported: bool,
+    installed: bool,
+    dir: Option<String>,
+    server: bool,
+    search: String,
+}
+
+#[tauri::command(async)]
+pub fn list_games(state: State<AppState>) -> Reply<Vec<GameView>> {
+    let catalog = state.catalog().map_err(text)?;
+    let found = state.detected(&catalog);
+    Ok(catalog
+        .games
+        .iter()
+        .map(|g| GameView {
+            id: g.id.clone(),
+            name: g.name.clone(),
+            cover: g.cover.clone(),
+            loader: g.loader.label().to_string(),
+            supported: g.loader.supported(),
+            installed: found.contains_key(&g.id),
+            dir: found.get(&g.id).map(|a| a.dir.display().to_string()),
+            server: g.server,
+            search: format!("{} {}", g.name, g.search_terms.join(" ")).to_lowercase(),
+        })
+        .collect())
+}
+
+#[derive(Serialize, Default)]
+pub struct ArtView {
+    hero: Option<String>,
+    logo: Option<String>,
+}
+
+fn data_url(path: Option<std::path::PathBuf>, mime: &str) -> Option<String> {
+    let path = path?;
+    if std::fs::metadata(&path).ok()?.len() > 8 * 1024 * 1024 {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    Some(format!("data:{mime};base64,{}", BASE64.encode(bytes)))
+}
+
+/// Fundo e logotipo do jogo, lidos do cache da Steam neste PC.
+#[tauri::command(async)]
+pub fn game_art(state: State<AppState>, game: String) -> Reply<ArtView> {
+    let catalog = state.catalog().map_err(text)?;
+    let (Some(root), Some(info)) = (detect::steam_root(), catalog.game(&game)) else {
+        return Ok(ArtView::default());
+    };
+    for appid in &info.steam_ids {
+        let art = detect::art(&root, appid);
+        if art.hero.is_some() || art.logo.is_some() {
+            return Ok(ArtView {
+                hero: data_url(art.hero, "image/jpeg"),
+                logo: data_url(art.logo, "image/png"),
+            });
+        }
+    }
+    Ok(ArtView::default())
+}
+
+#[tauri::command(async)]
+pub fn set_game_dir(state: State<AppState>, game: String) -> Reply<bool> {
+    let catalog = state.catalog().map_err(text)?;
+    let game = supported(&catalog, &game).map_err(text)?;
+    let Some(dir) = rfd::FileDialog::new()
+        .set_title(format!("Pasta do {}", game.name))
+        .pick_folder()
+    else {
+        return Ok(false);
+    };
+    if !game.exe_names.iter().any(|exe| dir.join(exe).is_file()) {
+        return Err(format!(
+            "essa pasta não tem o executável do jogo ({})",
+            game.exe_names.join(", ")
+        ));
+    }
+    state
+        .settings
+        .lock()
+        .unwrap()
+        .game_dirs
+        .insert(game.id.clone(), dir);
+    state.save_settings().map_err(text)?;
+    Ok(true)
+}
+
+#[tauri::command(async)]
+pub fn profiles(state: State<AppState>, game: String) -> Reply<Vec<String>> {
+    let catalog = state.catalog().map_err(text)?;
+    supported(&catalog, &game).map_err(text)?;
+    let mut names = profile::list(&state.data, &game);
+    if names.is_empty() {
+        let _lock = state.writing.lock().unwrap();
+        names.push(Profile::create_unique(&state.data, &game, "Padrão").map_err(text)?.name);
+    }
+    Ok(names)
+}
+
+#[tauri::command(async)]
+pub fn create_profile(state: State<AppState>, game: String, name: String) -> Reply<String> {
+    let catalog = state.catalog().map_err(text)?;
+    supported(&catalog, &game).map_err(text)?;
+    let _lock = state.writing.lock().unwrap();
+    Ok(Profile::create(&state.data, &game, &name).map_err(text)?.name)
+}
+
+#[tauri::command(async)]
+pub fn delete_profile(state: State<AppState>, game: String, name: String) -> Reply<()> {
+    let catalog = state.catalog().map_err(text)?;
+    supported(&catalog, &game).map_err(text)?;
+    let _lock = state.writing.lock().unwrap();
+    if let Ok(network) = &state.network {
+        network.set_shared(&game, &name, false).map_err(text)?;
+    }
+    Profile::delete(&state.data, &game, &name).map_err(text)
+}
+
+/// Um perfil que segue um amigo só muda pela sincronização.
+fn ensure_editable(profile: &Profile) -> anyhow::Result<()> {
+    if let Some(follow) = Follow::load(profile) {
+        bail!(
+            "este perfil segue o modpack de {}; pare de seguir para mexer nele",
+            follow.owner_name
+        );
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+pub struct InstalledView {
+    #[serde(flatten)]
+    info: InstalledMod,
+    /// Versão mais nova, se já temos a lista carregada e há uma.
+    update: Option<String>,
+}
+
+#[tauri::command(async)]
+pub fn installed(state: State<AppState>, game: String, profile: String) -> Reply<Vec<InstalledView>> {
+    let (catalog, profile) = open_profile(&state, &game, &profile).map_err(text)?;
+    let index = supported(&catalog, &game)
+        .ok()
+        .and_then(|g| state.index(g, false).ok());
+    Ok(profile
+        .mods
+        .into_iter()
+        .map(|info| {
+            let update = index
+                .as_ref()
+                .filter(|_| !info.local)
+                .and_then(|i| i.get(&info.full_name)?.latest())
+                .filter(|v| version_key(&v.version_number) > version_key(&info.version))
+                .map(|v| v.version_number.clone());
+            InstalledView { info, update }
+        })
+        .collect())
+}
+
+#[tauri::command(async)]
+pub fn search(state: State<AppState>, game: String, query: Query) -> Reply<Page> {
+    let catalog = state.catalog().map_err(text)?;
+    let game = supported(&catalog, &game).map_err(text)?;
+    Ok(state.index(game, false).map_err(text)?.search(&query))
+}
+
+#[tauri::command(async)]
+pub fn refresh_mods(state: State<AppState>, game: String) -> Reply<usize> {
+    let catalog = state.catalog().map_err(text)?;
+    let game = supported(&catalog, &game).map_err(text)?;
+    Ok(state.index(game, true).map_err(text)?.len())
+}
+
+#[derive(Serialize)]
+pub struct Done {
+    installed: usize,
+    missing: Vec<String>,
+}
+
+impl From<Outcome> for Done {
+    fn from(o: Outcome) -> Done {
+        Done {
+            installed: o.installed,
+            missing: o.missing,
+        }
+    }
+}
+
+fn install_wants(
+    state: &AppState,
+    game: &str,
+    profile: &str,
+    wants: impl FnOnce(&Profile) -> Vec<Want>,
+) -> anyhow::Result<Done> {
+    let catalog = state.catalog()?;
+    let game_info = supported(&catalog, game)?;
+    let index = state.index(game_info, false)?;
+    let _lock = state.writing.lock().unwrap();
+    let mut profile = Profile::open(&state.data, game, profile)?;
+    ensure_editable(&profile)?;
+    let wants = wants(&profile);
+    let outcome = manager::install(
+        &state.env(&catalog, game_info),
+        &index,
+        &mut profile,
+        &wants,
+        &|done, total, name| state.progress(done, total, name),
+    )?;
+    Ok(outcome.into())
+}
+
+#[tauri::command(async)]
+pub fn install_mod(state: State<AppState>, game: String, profile: String, full_name: String) -> Reply<Done> {
+    install_wants(&state, &game, &profile, |_| {
+        vec![Want {
+            full_name,
+            version: None,
+        }]
+    })
+    .map_err(text)
+}
+
+#[tauri::command(async)]
+pub fn update_all(state: State<AppState>, game: String, profile: String) -> Reply<Done> {
+    install_wants(&state, &game, &profile, |p| {
+        p.mods
+            .iter()
+            .filter(|m| !m.local)
+            .map(|m| Want {
+                full_name: m.full_name.clone(),
+                version: None,
+            })
+            .collect()
+    })
+    .map_err(text)
+}
+
+/// Devolve o nome do mod, ou `None` se a pessoa fechou a janela de arquivo.
+#[tauri::command(async)]
+pub fn install_local(state: State<AppState>, game: String, profile: String) -> Reply<Option<String>> {
+    let Some(file) = rfd::FileDialog::new()
+        .set_title("Escolha o .zip do mod")
+        .add_filter("Mod compactado", &["zip"])
+        .pick_file()
+    else {
+        return Ok(None);
+    };
+    let bytes = std::fs::read(file).map_err(|e| e.to_string())?;
+    let catalog = state.catalog().map_err(text)?;
+    let info = supported(&catalog, &game).map_err(text)?;
+    let _lock = state.writing.lock().unwrap();
+    let mut profile = Profile::open(&state.data, &game, &profile).map_err(text)?;
+    ensure_editable(&profile).map_err(text)?;
+    manager::install_local(&state.env(&catalog, info), &mut profile, &bytes)
+        .map(Some)
+        .map_err(text)
+}
+
+#[tauri::command(async)]
+pub fn uninstall(state: State<AppState>, game: String, profile: String, full_name: String) -> Reply<()> {
+    let _lock = state.writing.lock().unwrap();
+    let (_, mut profile) = open_profile(&state, &game, &profile).map_err(text)?;
+    ensure_editable(&profile).map_err(text)?;
+    manager::uninstall(&mut profile, &full_name).map_err(text)
+}
+
+#[tauri::command(async)]
+pub fn set_enabled(
+    state: State<AppState>,
+    game: String,
+    profile: String,
+    full_name: String,
+    enabled: bool,
+) -> Reply<()> {
+    let _lock = state.writing.lock().unwrap();
+    let (_, mut profile) = open_profile(&state, &game, &profile).map_err(text)?;
+    ensure_editable(&profile).map_err(text)?;
+    manager::set_enabled(&mut profile, &full_name, enabled).map_err(text)
+}
+
+#[tauri::command(async)]
+pub fn play(state: State<AppState>, game: String, profile: String, modded: bool) -> Reply<()> {
+    let run = || -> anyhow::Result<()> {
+        let (catalog, profile) = open_profile(&state, &game, &profile)?;
+        let info = supported(&catalog, &game)?;
+        let found = state.detected(&catalog);
+        let app = found
+            .get(&game)
+            .ok_or_else(|| anyhow!("não achei o jogo; escolha a pasta dele"))?;
+        let steam = detect::steam_root().context("não achei a Steam")?;
+        let args = if modded {
+            launch::link(&profile.dir, &app.dir, &info.loader)?;
+            launch::arguments(&info.loader, &profile.dir, true)
+        } else {
+            launch::arguments(&info.loader, &app.dir, false)
+        };
+        launch::start(&steam, &app.appid, &args)
+    };
+    run().map_err(text)
+}
+
+#[derive(Serialize)]
+pub struct Created {
+    game: String,
+    profile: String,
+    #[serde(flatten)]
+    done: Done,
+}
+
+fn create_from(state: &AppState, game: &str, recipe: &Recipe) -> anyhow::Result<Created> {
+    let catalog = state.catalog()?;
+    let info = supported(&catalog, game)?;
+    let mut index = state.index(info, false)?;
+    // O amigo pode ter um mod publicado depois da nossa última atualização.
+    let outdated = recipe.mods.iter().any(|(name, version, _)| {
+        index.get(name).and_then(|p| p.version(version)).is_none()
+    });
+    if outdated {
+        index = state.index(info, true).unwrap_or(index);
+    }
+    let _lock = state.writing.lock().unwrap();
+    let (profile, outcome) = manager::build_profile(
+        &state.env(&catalog, info),
+        &index,
+        &state.data,
+        recipe,
+        &|done, total, name| state.progress(done, total, name),
+    )?;
+    Ok(Created {
+        game: game.to_string(),
+        profile,
+        done: outcome.into(),
+    })
+}
+
+#[tauri::command(async)]
+pub fn import_code(state: State<AppState>, game: String, code: String) -> Reply<Created> {
+    let run = || -> anyhow::Result<Created> {
+        let imported = code::fetch_code(&state.http, &code)?;
+        let recipe = Recipe {
+            name: imported.name,
+            mods: imported
+                .mods
+                .into_iter()
+                .map(|m| (m.full_name, m.version, m.enabled))
+                .collect(),
+            configs: imported.configs,
+        };
+        create_from(&state, &game, &recipe)
+    };
+    run().map_err(text)
+}
+
+#[derive(Serialize)]
+pub struct NetworkView {
+    status: Status,
+    friends: Vec<FriendView>,
+    requests: Vec<FriendRequest>,
+    /// Pedidos enviados que ainda não foram respondidos.
+    outgoing: Vec<FriendView>,
+}
+
+#[tauri::command(async)]
+pub fn network(state: State<AppState>) -> Reply<NetworkView> {
+    let node = state.network().map_err(text)?;
+    Ok(NetworkView {
+        status: node.status(),
+        friends: node.friends(),
+        requests: node.requests(),
+        outgoing: node.outgoing(),
+    })
+}
+
+/// O código curto para mandar a um amigo.
+#[tauri::command(async)]
+pub fn my_code(state: State<AppState>) -> Reply<String> {
+    Ok(state.network().map_err(text)?.my_code())
+}
+
+#[tauri::command(async)]
+pub fn add_code(state: State<AppState>, code: String) -> Reply<FriendView> {
+    if code.len() > 64 {
+        return Err("código grande demais".into());
+    }
+    state.network().map_err(text)?.add_code(&code).map_err(text)
+}
+
+#[tauri::command(async)]
+pub fn answer_request(state: State<AppState>, id: String, accept: bool) -> Reply<()> {
+    state.network().map_err(text)?.answer(&id, accept).map_err(text)
+}
+
+#[tauri::command(async)]
+pub fn unfriend(state: State<AppState>, id: String) -> Reply<()> {
+    state.network().map_err(text)?.unfriend(&id).map_err(text)
+}
+
+/// Mede a ligação com um amigo: direta ou pelo servidor.
+#[tauri::command(async)]
+pub fn probe(state: State<AppState>, friend: String) -> Reply<Probe> {
+    state
+        .network()
+        .map_err(text)?
+        .probe(&friend, 8_000_000)
+        .map_err(text)
+}
+
+#[tauri::command(async)]
+pub fn friend_packs(state: State<AppState>, friend: String) -> Reply<Vec<PackInfo>> {
+    state.network().map_err(text)?.remote_packs(&friend).map_err(text)
+}
+
+#[derive(Serialize)]
+pub struct FollowView {
+    owner_name: String,
+    profile: String,
+    online: bool,
+    trusted: bool,
+    /// Já sincronizou pelo menos uma vez.
+    synced: bool,
+    skipped: Vec<String>,
+    error: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct ProfileInfo {
+    shared: bool,
+    follow: Option<FollowView>,
+}
+
+#[tauri::command(async)]
+pub fn profile_info(state: State<AppState>, game: String, profile: String) -> Reply<ProfileInfo> {
+    let (_, opened) = open_profile(&state, &game, &profile).map_err(text)?;
+    let node = state.network.as_ref().ok();
+    let error = state
+        .sync_errors
+        .lock()
+        .unwrap()
+        .get(&format!("{game}/{profile}"))
+        .cloned();
+    let follow = Follow::load(&opened).map(|f| FollowView {
+        online: node.is_some_and(|n| n.friends().iter().any(|x| x.id == f.owner && x.online)),
+        owner_name: f.owner_name,
+        profile: f.profile,
+        trusted: f.from_friend,
+        synced: !f.revision.is_empty(),
+        skipped: f.skipped,
+        error,
+    });
+    Ok(ProfileInfo {
+        shared: node.is_some_and(|n| n.is_shared(&game, &profile)),
+        follow,
+    })
+}
+
+/// Manda ao servidor os perfis compartilhados que mudaram. Devolve
+/// `(perfil, erro)` do que falhou.
+pub fn publish(state: &AppState) -> Vec<(String, String)> {
+    let (Ok(network), Ok(catalog)) = (&state.network, state.catalog()) else {
+        return Vec::new();
+    };
+    let _lock = state.writing.lock().unwrap();
+    network.publish_changed(&|game| {
+        catalog
+            .game(game)
+            .is_some_and(|g| detect::running(&g.exe_names))
+    })
+}
+
+#[tauri::command(async)]
+pub fn set_shared(state: State<AppState>, game: String, profile: String, shared: bool) -> Reply<()> {
+    open_profile(&state, &game, &profile).map_err(text)?;
+    state
+        .network()
+        .map_err(text)?
+        .set_shared(&game, &profile, shared)
+        .map_err(text)?;
+    match publish(&state).into_iter().find(|(name, _)| *name == profile) {
+        Some((_, error)) => Err(error),
+        None => Ok(()),
+    }
+}
+
+/// Cria o perfil espelho. `trust`: aceitar mods do PC do amigo, de fora da
+/// Thunderstore.
+#[tauri::command(async)]
+pub fn follow_pack(
+    state: State<AppState>,
+    friend: String,
+    slot: String,
+    trust: bool,
+) -> Reply<String> {
+    let run = || -> anyhow::Result<String> {
+        let catalog = state.catalog()?;
+        let node = state.network()?;
+        let pack = node
+            .remote_packs(&friend)?
+            .into_iter()
+            .find(|p| p.slot == slot)
+            .ok_or_else(|| anyhow!("esse modpack não está mais compartilhado"))?;
+        supported(&catalog, &pack.game_id)?;
+        let _lock = state.writing.lock().unwrap();
+        node.follow(&friend, &slot, trust, trust)
+    };
+    run().map_err(text)
+}
+
+#[tauri::command(async)]
+pub fn stop_following(state: State<AppState>, game: String, profile: String) -> Reply<()> {
+    let _lock = state.writing.lock().unwrap();
+    let (_, opened) = open_profile(&state, &game, &profile).map_err(text)?;
+    Follow::stop(&opened).map_err(text)?;
+    state
+        .sync_errors
+        .lock()
+        .unwrap()
+        .remove(&format!("{game}/{profile}"));
+    Ok(())
+}
+
+/// Atualiza um perfil espelho. `force` confere tudo de novo, mesmo sem mudança.
+pub fn sync_one(
+    state: &AppState,
+    game: &str,
+    profile: &str,
+    force: bool,
+) -> anyhow::Result<Option<Report>> {
+    let catalog = state.catalog()?;
+    let info = supported(&catalog, game)?;
+    let opened = Profile::open(&state.data, game, profile)?;
+    let follow = Follow::load(&opened).ok_or_else(|| anyhow!("este perfil não segue ninguém"))?;
+    let node = state.network()?;
+    if !force {
+        // Confere antes, sem travar os outros perfis enquanto a rede responde.
+        let current = node
+            .remote_packs(&follow.owner)?
+            .into_iter()
+            .any(|p| p.slot == follow.slot && p.revision == follow.revision);
+        if current {
+            return Ok(None);
+        }
+    }
+    if detect::running(&info.exe_names) {
+        bail!("feche o {} para atualizar o modpack", info.name);
+    }
+    let _lock = state.writing.lock().unwrap();
+    if force {
+        node.retry_pending(game, profile);
+        let mut again = follow;
+        again.revision.clear();
+        again.save(&opened)?;
+    }
+    let index = |pack: &Pack| {
+        let mut index = state.index(info, false).ok();
+        // O amigo pode ter um mod publicado depois da nossa última atualização.
+        let outdated = pack.mods.iter().any(|m| {
+            !m.local
+                && index
+                    .as_ref()
+                    .and_then(|i| i.get(&m.full_name)?.version(&m.version))
+                    .is_none()
+        });
+        if outdated {
+            index = state.index(info, true).ok().or(index);
+        }
+        index
+    };
+    node.sync(
+        &state.env(&catalog, info),
+        profile,
+        &index,
+        &|done, total, name| state.progress(done, total, name),
+    )
+}
+
+#[tauri::command(async)]
+pub fn sync_profile(
+    state: State<AppState>,
+    game: String,
+    profile: String,
+    force: bool,
+) -> Reply<Option<Report>> {
+    let result = sync_one(&state, &game, &profile, force).map_err(text);
+    let key = format!("{game}/{profile}");
+    let mut errors = state.sync_errors.lock().unwrap();
+    match &result {
+        Ok(_) => errors.remove(&key),
+        Err(error) => errors.insert(key, error.clone()),
+    };
+    result
+}
+
+#[tauri::command(async)]
+pub fn open_url(url: String) -> Reply<()> {
+    if !url.starts_with("https://") {
+        return Err("endereço recusado".into());
+    }
+    open::that(url).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+pub fn open_folder(state: State<AppState>, game: String, profile: String) -> Reply<()> {
+    let (_, profile) = open_profile(&state, &game, &profile).map_err(text)?;
+    open::that(profile.dir).map_err(|e| e.to_string())
+}

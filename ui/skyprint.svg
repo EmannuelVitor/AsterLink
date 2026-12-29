@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 150" fill="none">
+ <defs>
+  <pattern id="dots" width="3" height="3" patternUnits="userSpaceOnUse"><circle cx="1.5" cy="1.5" r=".8" fill="#252551"/></pattern>
+  <clipPath id="disc"><circle r="50"/></clipPath>
+  <path id="spark" d="M0 -10Q1 -1 8 0Q1 1 0 10Q-1 1-8 0Q-1 -1 0 -10" fill="#242041"/>
+ </defs>
+ <g stroke="#28214b" opacity=".48" stroke-width=".8"><path d="M80 167Q232 40 437 29M85 169Q235 48 433 32M281 -10Q362 5 437 121M198 173Q307 96 442 67" /></g>
+ <g transform="translate(330 70) rotate(-26)">
+  <ellipse rx="97" ry="14" stroke="#292048" stroke-width="3"/>
+  <ellipse rx="112" ry="20" stroke="#292048"/>
+  <circle r="50" fill="#292048"/>
+  <g clip-path="url(#disc)">
+   <circle r="50" cx="7" cy="-19" fill="#ffe7da"/>
+   <circle r="50" cx="7" cy="-19" fill="url(#dots)"/>
+   <path d="M-50 7q58 12 112-6" stroke="#242041" stroke-width="5"/>
+   <path d="M-50 -25Q0 -19 60 -29M-50 -35Q0 -29 60 -38M-53 26Q0 34 59 21" stroke="#242041" stroke-width="1.4"/>
+  </g>
+  <circle r="50" stroke="#292048" stroke-width="2"/>
+  <path d="M-98 0A98 14 0 0 0 98 0" stroke="#ffbbcb" stroke-width="8"/>
+  <path d="M-98 0A98 14 0 0 0 98 0" stroke="#292048" stroke-width="5"/>
+  <path d="M-112 0A112 20 0 0 0 112 0" stroke="#ffbbcb" stroke-width="3"/>
+  <path d="M-112 0A112 20 0 0 0 112 0" stroke="#292048" stroke-width="1.2"/>
+ </g>
+ <use href="#spark" x="218" y="78"/><use href="#spark" x="260" y="29"/><use href="#spark" x="368" y="128"/><use href="#spark" x="388" y="95"/>
+ <circle cx="204" cy="47" r="2" fill="#292048"/><circle cx="289" cy="14" r="3" fill="#292048"/><circle cx="390" cy="23" r="2" fill="#292048"/>
+</svg>

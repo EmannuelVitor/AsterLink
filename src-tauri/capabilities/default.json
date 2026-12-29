@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "Janela principal: só o básico e os eventos.",
+  "windows": ["main"],
+  "permissions": ["core:default", "core:window:allow-set-fullscreen"]
+}

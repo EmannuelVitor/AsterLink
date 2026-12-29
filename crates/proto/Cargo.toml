@@ -1,0 +1,19 @@
+[package]
+name = "modlink-proto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Usado pelo app e pelo servidor (wasm): nada de sistema operacional aqui.
+[dependencies]
+base64 = "0.22"
+chacha20poly1305 = "0.10"
+getrandom = "0.2"
+hkdf = "0.12"
+hmac = "0.12"
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+
+[dev-dependencies]
+snow = "0.10"

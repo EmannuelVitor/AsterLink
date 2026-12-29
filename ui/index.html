@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ASTERLINK · Rosa Astral</title>
+  <link rel="icon" href="asterlink.svg">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="backdrop" aria-hidden="true"></div>
+  <header id="topbar">
+    <button type="button" class="brand"><img src="asterlink.svg" alt=""><span>ASTERLINK</span></button>
+    <nav aria-label="Navegação principal">
+      <kbd class="pad-only">LB</kbd>
+      <button data-view="games" class="nav" type="button">Biblioteca</button>
+      <button data-view="friends" class="nav" type="button">Amigos <span id="badge" class="badge" hidden></span></button>
+      <button data-view="settings" class="nav" type="button">Ajustes</button>
+      <kbd class="pad-only">RB</kbd>
+    </nav>
+    <div class="status">
+      <span id="netstate"></span>
+      <span id="clock"></span>
+      <button id="audio-switch" class="round" type="button" aria-label="Efeitos sonoros"></button>
+      <button id="fullscreen" class="round" type="button" title="Tela cheia (F11)" aria-label="Tela cheia" data-icon="screen"></button>
+    </div>
+  </header>
+  <main id="main"></main>
+  <footer id="hints"></footer>
+  <div id="progress" hidden>
+    <div class="progress-text"></div>
+    <div class="progress-track"><div class="progress-fill"></div></div>
+  </div>
+  <div id="toasts" aria-live="polite"></div>
+  <div id="modal-root"></div>
+<section id="splash" hidden aria-label="Abertura do ASTERLINK" role="dialog" aria-modal="true">
+  <div class="cosmos" aria-hidden="true"></div>
+  <div class="trails" aria-hidden="true">
+    <svg viewBox="0 0 1000 600" fill="none">
+      <defs>
+        <linearGradient id="aurora" x1="0" y1=".1" x2="1" y2=".8">
+          <stop stop-color="#8f8dff" stop-opacity="0"/><stop offset=".5" stop-color="#ffc6dc"/><stop offset=".78" stop-color="#add9ff"/><stop offset="1" stop-color="#909bee" stop-opacity=".04"/>
+        </linearGradient>
+        <radialGradient id="flash"><stop stop-color="#fff"/><stop offset=".17" stop-color="#ffcde2" stop-opacity=".8"/><stop offset="1" stop-color="#fb87bb" stop-opacity="0"/></radialGradient>
+      </defs>
+      <g transform="translate(500 242) rotate(-18)" stroke="url(#aurora)">
+        <ellipse class="rim r1" rx="282" ry="79" pathLength="1"/>
+        <ellipse class="rim r2" rx="365" ry="102" pathLength="1"/>
+        <ellipse class="rim r3" rx="468" ry="145" pathLength="1"/>
+        <ellipse class="rim r4" rx="591" ry="205" pathLength="1"/>
+        <path class="rim crossing" pathLength="1" d="M-600 8Q0 -24 600 10"/>
+      </g>
+      <g class="nova"><ellipse cx="500" cy="258" rx="224" ry="8" fill="url(#flash)"/><circle cx="500" cy="258" r="64" fill="url(#flash)"/></g>
+      <g class="tracer" fill="#ffc6dd"><path d="M0 -13 Q1 -1 10 0Q1 1 0 13Q-1 1 -10 0Q-1 -1 0 -13"/></g>
+    </svg>
+  </div>
+  <div class="title-lock">
+    <img alt="" src="asterlink.svg" class="title-mark">
+    <div class="word" aria-label="ASTERLINK"><span style="--j:0">A</span><span style="--j:1">S</span><span style="--j:2">T</span><span style="--j:3">E</span><span style="--j:4">R</span><span style="--j:5">L</span><span style="--j:6">I</span><span style="--j:7">N</span><span style="--j:8">K</span></div>
+  </div>
+  <button id="skip" type="button">Pular abertura <kbd>Esc</kbd></button>
+</section>
+
+  <script src="sons.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

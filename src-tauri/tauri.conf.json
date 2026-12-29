@@ -1,0 +1,16 @@
+{
+  "productName": "ASTERLINK",
+  "version": "0.1.0",
+  "identifier": "br.asterlink.app",
+  "build": { "frontendDist": "../ui" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      { "title": "ASTERLINK", "width": 1180, "height": 760, "minWidth": 960, "minHeight": 600, "maximized": true }
+    ],
+    "security": {
+      "csp": "default-src 'self'; media-src 'self' data:; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": { "active": false, "icon": ["icons/icon.png", "icons/icon.ico"] }
+}

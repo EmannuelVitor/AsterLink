@@ -1,0 +1,81 @@
+# AsterLink
+
+Gerenciador de mods em Rust para jogos da Thunderstore, inspirado no [r2modman](https://github.com/ebkr/r2modmanPlus) (MIT).
+
+## Baixar
+
+Em [Releases](../../releases/latest), baixe o **AsterLink-instalar.exe** (Windows 10 ou 11). Se o Windows avisar que o programa é desconhecido, clique em **Mais informações → Executar assim mesmo**: o instalador não tem assinatura digital.
+
+## Usar
+
+Os jogos instalados pela Steam aparecem sozinhos.
+
+1. Escolha o jogo, abra **Buscar mods** e clique em **Instalar**.
+2. Clique em **Jogar**. O jogo abre pela Steam, com os mods do perfil.
+
+Controles: setas ou direcional, Enter ou A, Esc ou B, Q/E ou LB/RB para trocar de aba, F11 para tela cheia. Para digitar, use o teclado.
+
+## Amigos e modpack sincronizado
+
+O ASTERLINK não tem servidor compartilhado: cada grupo de amigos cria o seu, de graça. Um servidor seu guarda quem é amigo de quem e a última versão de cada modpack compartilhado, tudo cifrado. Por isso dá para seguir o modpack de um amigo com o PC dele desligado. Até 10 amigos.
+
+### Uma vez: criar o servidor
+
+Siga o guia [Crie o seu servidor de amigos (PDF)](docs/guia/ASTERLINK-servidor-proprio.pdf). Usa o **AsterLink-servidor.zip** de [Releases](../../releases/latest), uma conta gratuita da Cloudflare e o Node.js. No fim você tem um endereço `https://...workers.dev/sua-chave`, que só os seus amigos devem receber.
+
+### Em cada PC
+
+1. Instale o app.
+2. Em **Ajustes → Perfil e conexão**, cole o endereço, com a chave no fim, em **Endereço do servidor** e salve.
+3. Em **Amigos**, um manda o seu código (`XXXX-XXXX-XXXX`) e o outro clica em **Adicionar amigo** e cola. Quem recebe o pedido aceita depois de conferir que o número de 6 dígitos é igual nos dois PCs. O pedido chega mesmo que a pessoa abra o app depois.
+4. Quem tem o modpack liga **Perfil → Compartilhar com amigos**.
+5. Os outros abrem **Modpacks dos amigos** e clicam em **Seguir**.
+
+O perfil seguido fica igual ao do dono: mods, versões, ligado ou desligado e configurações. Ele confere a cada 15 segundos e antes de jogar. Para mexer nele, use **Parar de seguir**. Com o jogo aberto, a atualização espera.
+
+### Arquivos
+
+Mods da Thunderstore cada PC baixa da Thunderstore. Marcando **Confio nos arquivos**, os mods de fora dela também vêm, do PC do amigo, com o app dele aberto:
+
+- primeiro **direto** de um PC ao outro (rede local, VPN ou furando o roteador com ajuda dos servidores STUN do Google e da Cloudflare);
+- se em 5 segundos não houver caminho, **pelo servidor**, cifrado e sem ser guardado, até 200 MB por arquivo.
+
+Enquanto o amigo estiver fora, o resto do modpack entra e o que falta chega depois. O botão **Testar** mostra por onde a ligação passa. Só aceite arquivos de quem você confia: são programas que vão rodar no seu PC.
+
+### O que o servidor vê
+
+Quem é amigo de quem, quem está online, o tamanho e o horário do que passa. Nomes, listas de mods, configurações e arquivos vão cifrados com chaves que só os amigos têm, e o código de amizade vem da chave de cada PC, então o servidor não consegue trocar uma pessoa por outra sem o app perceber.
+
+A identidade fica em `%APPDATA%\AsterLink\identity.key`. Ela não passa para um segundo PC: se abrir nos dois, só um fica conectado.
+
+### Limites do plano gratuito
+
+100 mil requisições por dia (20 mensagens dentro de uma conexão contam como uma), 100 mil linhas gravadas por dia e 5 GB guardados. Passando disso, o app avisa e volta a funcionar no dia seguinte.
+
+## O que ainda não tem
+
+Editor de configurações, Epic, Xbox, Linux e carregadores além de BepInEx e Lovely.
+
+## Compilar
+
+```powershell
+cargo test
+```
+
+```powershell
+cargo build --release -p asterlink --features custom-protocol
+```
+
+Para gerar o instalador (precisa do [NSIS](https://nsis.sourceforge.io)):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File installer\gerar.ps1
+```
+
+O servidor de amigos está em [server](server/README.md).
+
+Os perfis ficam em `%APPDATA%\AsterLink`.
+
+## Licença
+
+[MIT](LICENSE). Inspirado no r2modman, de ebkr. Os mods e as capas vêm da Thunderstore; o ASTERLINK não é ligado à Thunderstore, à Valve nem aos jogos.

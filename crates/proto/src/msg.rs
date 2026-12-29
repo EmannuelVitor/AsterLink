@@ -1,0 +1,142 @@
+//! Mensagens entre o app e o servidor. `name`, `wrap` e `body` vão sempre
+//! cifrados: o servidor só repassa.
+
+use std::net::SocketAddr;
+use serde::{Deserialize, Serialize};
+
+pub const MAX_FRIENDS: usize = 10;
+pub const MAX_SHARED: usize = 10;
+pub const MAX_PENDING: usize = 10;
+/// Modpack cifrado e em base64: 8 MB de conteúdo crescem um terço.
+pub const MAX_PACK_TEXT: usize = 11_200_000;
+pub const MAX_MESSAGE: usize = 12 * 1024 * 1024;
+/// Quadro binário: destino, pedaço de 64 KiB e a sobra da cifra.
+pub const MAX_FRAME: usize = 32 + 64 * 1024 + 128;
+pub const MAX_PER_MINUTE: u32 = 300;
+pub const ALIVE_EVERY_MS: u64 = 30_000;
+pub const STALE_AFTER_MS: u64 = 90_000;
+
+pub const CLOSE_REPLACED: u16 = 4001;
+pub const CLOSE_PROTOCOL: u16 = 4002;
+pub const CLOSE_FLOOD: u16 = 4003;
+pub const CLOSE_STALE: u16 = 4004;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Envelope {
+    pub seq: u32,
+    pub msg: ClientMsg,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum ClientMsg {
+    Hello { id: String },
+    Auth { proof: String },
+    Lookup { code: String },
+    Invite { to: String, name: String },
+    Answer { from: String, accept: bool, name: String },
+    Remove { friend: String },
+    Names { names: Vec<(String, String)> },
+    Publish { slot: String, generation: u64, pack: String, wraps: Vec<(String, String)> },
+    Unpublish { slot: String },
+    Fetch { owner: String, slot: String },
+    Signal { to: String, body: String },
+    Visible { visible: bool },
+    Alive,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum ServerMsg {
+    Reply { seq: u32, reply: Reply },
+    View { view: View },
+    Signal { from: String, body: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum Reply {
+    Challenge { server_key: String, nonce: String },
+    Ok,
+    Error { message: String },
+    Found { id: String },
+    Pack { generation: u64, pack: String },
+}
+
+/// Tudo o que uma pessoa enxerga. Reenviado inteiro a cada mudança.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct View {
+    pub friends: Vec<ViewFriend>,
+    pub incoming: Vec<ViewPerson>,
+    pub outgoing: Vec<String>,
+    pub mine: Vec<ViewMine>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ViewFriend {
+    pub id: String,
+    pub name: String,
+    pub online: bool,
+    pub slots: Vec<ViewSlot>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ViewSlot {
+    pub slot: String,
+    pub generation: u64,
+    pub wrap: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ViewPerson {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ViewMine {
+    pub slot: String,
+    pub generation: u64,
+    pub readers: Vec<String>,
+}
+
+/// Dentro de `ViewSlot::wrap`: o que só o amigo abre.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Wrap {
+    pub key: String,
+    pub generation: u64,
+    pub revision: String,
+    pub game_id: String,
+    pub profile: String,
+    pub mods: usize,
+}
+
+/// O que um amigo pede ao outro.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Want {
+    /// Um mod que só o dono tem, de um modpack compartilhado.
+    File { slot: String, full_name: String },
+    /// Dados à toa, para medir a ligação.
+    Probe { size: u64 },
+}
+
+/// O que vai cifrado dentro de `Signal`: o servidor não lê.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum Body {
+    /// Pedido direto: os dois mandam pacotes com o `token` aos candidatos.
+    Offer {
+        transfer: u32,
+        token: String,
+        candidates: Vec<SocketAddr>,
+        want: Want,
+    },
+    Answer {
+        transfer: u32,
+        candidates: Vec<SocketAddr>,
+    },
+    /// Pedido pela passagem do servidor, quando o direto falha.
+    Relay { transfer: u32, want: Want },
+    Refuse { transfer: u32, reason: String },
+}

@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 340" fill="none">
+ <defs>
+  <path id="s" fill="currentColor" d="M0 -13 Q1 -1 9 0 Q1 1 0 13 Q-1 1 -9 0 Q-1 -1 0 -13Z"/>
+  <pattern id="dust" width="339" height="181" patternUnits="userSpaceOnUse" fill="#fff">
+   <circle cx="42" cy="13" r=".6"/><circle cx="162" cy="41" r=".7"/><circle cx="300" cy="60" r=".8"/><circle cx="99" cy="157" r=".8"/><circle cx="207" cy="143" r=".5"/><circle cx="234" cy="92" r="1.1"/><circle cx="199" cy="101" r=".5"/><circle cx="40" cy="72" r=".5"/><circle cx="284" cy="13" r=".5"/><circle cx="23" cy="120" r=".6"/><circle cx="135" cy="110" r=".5"/><circle cx="321" cy="135" r="1"/>
+  </pattern>
+ </defs>
+ <path fill="url(#dust)" opacity=".65" d="M0 0H1100V340H0Z"/>
+ <g stroke="#FFD4ED" stroke-width=".75">
+  <path opacity=".38" d="M-20 62Q381 -166 714 105M31 370Q501 352 695 7"/>
+  <path opacity=".23" d="M-20 52Q339 -152 703 79M79 370Q521 349 708 0"/>
+  <path opacity=".45" d="m439 16 97 43 70-13 9 62 42 28"/>
+ </g>
+ <g color="#FFD3E6">
+  <use href="#s" x="536" y="59"/>
+  <use href="#s" transform="translate(606 46) scale(.45)"/>
+  <use href="#s" transform="translate(615 108) scale(.84)"/>
+  <use href="#s" transform="translate(657 136) scale(.45)"/>
+  <use href="#s" transform="translate(439 16) scale(.4)"/>
+  <use href="#s" transform="translate(494 259) scale(1.14)"/>
+  <use href="#s" transform="translate(475 266) scale(.36)"/>
+  <use href="#s" transform="translate(37 31) scale(.6)"/>
+ </g>
+</svg>
