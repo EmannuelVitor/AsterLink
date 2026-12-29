@@ -1,5 +1,6 @@
 //! Estado do app: configurações, catálogo, listas de mods e rede.
 
+use crate::party::Run;
 use anyhow::{anyhow, Context, Result};
 use modlink_core::catalog::{Catalog, Game, SCHEMA_URL};
 use modlink_core::detect::{self, SteamApp};
@@ -79,6 +80,7 @@ pub struct AppState {
     pub update: Mutex<Option<Update>>,
     /// Só uma alteração de perfil por vez.
     pub writing: Mutex<()>,
+    pub party: Mutex<Run>,
 }
 
 fn data_dir() -> Result<PathBuf> {
@@ -140,6 +142,7 @@ impl AppState {
             sync_errors: Mutex::new(HashMap::new()),
             update: Mutex::new(None),
             writing: Mutex::new(()),
+            party: Mutex::default(),
         };
         state.save_settings()?;
         Ok(state)

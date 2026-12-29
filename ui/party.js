@@ -1,0 +1,206 @@
+"use strict";
+
+/* ---------- party ---------- */
+
+const PARTY_STEPS = {
+  invited: "convite enviado",
+  preparing: "preparando o modpack",
+  ready: "tudo pronto",
+  playing: "jogando",
+  no_game: "sem o jogo",
+  left: "saiu",
+};
+let partyBody = null;
+const seenInvites = new Set();
+const trusting = new Set();
+let codeDraft = "";
+
+async function refreshParty() {
+  let screen;
+  try {
+    screen = await invoke("party_screen");
+  } catch {
+    return;
+  }
+  const before = app.party.party;
+  app.party = screen;
+  const invite = screen.invites[0];
+  const chip = document.getElementById("party");
+  chip.hidden = !screen.party && !invite;
+  chip.textContent = screen.party ? `Party · ${screen.game_name}` : invite ? `Convite de ${invite.host_name}` : "";
+  if (before && !before.hosting && !screen.party) {
+    codeDraft = "";
+    toast("A party acabou.");
+  }
+  if (partyBody?.isConnected) drawParty();
+  if (invite && !seenInvites.has(invite.party)) {
+    seenInvites.add(invite.party);
+    // Sem passar por cima do que a pessoa está fazendo.
+    if (!closeModal && !app.busy) openParty();
+    else if (!partyBody?.isConnected) toast(`${invite.host_name} chamou você para jogar ${invite.game_name}.`);
+  }
+  // O menu do jogo troca entre "Criar party" e "Party".
+  const entry = main.querySelector('[data-party-entry]');
+  if (entry) entry.firstChild.textContent = screen.party ? "Party" : "Criar party";
+}
+
+function openParty() {
+  partyBody = el("div", { class: "field" });
+  modal("Party", partyBody, (close) => [button("Fechar", close, "ghost")]);
+  drawParty();
+  partyBody.querySelector("button")?.focus();
+}
+
+const partyCall = async (command, args) => {
+  await call(command, args);
+  await refreshParty();
+};
+
+function memberList(members) {
+  return el(
+    "div",
+    { class: "list" },
+    members.map((m) =>
+      el(
+        "div",
+        { class: "item" },
+        el("div", { class: "grow" }, m.name),
+        el("span", { class: `chip ${m.step === "ready" || m.step === "playing" ? "on" : ""} ${m.step === "no_game" ? "warn" : ""}` }, PARTY_STEPS[m.step]),
+      ),
+    ),
+  );
+}
+
+function inviteCard(invite) {
+  const trust = el("input", {
+    type: "checkbox",
+    class: "switch",
+    checked: trusting.has(invite.party),
+    "data-key": `trust:${invite.party}`,
+    onchange: () => (trust.checked ? trusting.add(invite.party) : trusting.delete(invite.party)),
+  });
+  return el(
+    "div",
+    { class: "card" },
+    el("b", {}, `${invite.host_name} chamou você para jogar ${invite.game_name}`),
+    el("p", { class: "muted small" }, `Um perfil seu vai acompanhar o "${invite.profile}" de ${invite.host_name}. Os seus outros perfis não mudam.`),
+    el(
+      "label",
+      { class: "notice row" },
+      trust,
+      el("span", { class: "grow" }, `Confio nos arquivos de ${invite.host_name}: aceitar mods de fora da Thunderstore, que vêm do PC dessa pessoa. São programas que vão rodar no seu PC.`),
+    ),
+    el(
+      "div",
+      { class: "row", style: "margin-top:.8rem" },
+      button("Entrar", () => partyCall("party_accept", { party: invite.party, trust: trusting.has(invite.party) }), "primary", { "data-key": `join:${invite.party}` }),
+      button("Recusar", () => partyCall("party_decline", { party: invite.party }), "ghost", { "data-key": `no:${invite.party}` }),
+    ),
+  );
+}
+
+function hostView({ party, game_name, note }) {
+  const here = new Set(party.members.filter((m) => m.step !== "left").map((m) => m.id));
+  const others = app.net.friends.filter((f) => f.online && !here.has(f.id));
+  const code = el("input", {
+    class: "input",
+    style: "width:100%",
+    maxLength: 32,
+    value: codeDraft || party.code,
+    placeholder: "Código da sala (só se precisar)",
+    "data-key": "party-code",
+    oninput: () => (codeDraft = code.value),
+  });
+  return [
+    el("b", {}, `Sua party · ${game_name}`),
+    el("p", { class: "muted small" }, `Clique em ▶ Jogar no perfil "${party.profile}" e crie a sala no jogo. O jogo dos amigos abre sozinho.`),
+    note ? el("p", { class: "notice" }, note) : null,
+    party.members.length ? memberList(party.members) : el("p", { class: "muted" }, "Ninguém chamado ainda."),
+    others.length
+      ? el("div", { class: "row" }, others.map((f) => button(`Chamar ${f.name}`, () => partyCall("party_invite", { friend: f.id }), "", { "data-key": `call:${f.id}` })))
+      : null,
+    el("div", { class: "row" }, el("div", { class: "grow" }, code), button("Enviar código", () => partyCall("party_code", { code: code.value }), "", { "data-key": "send-code" })),
+    el("div", { class: "row" }, button("Encerrar party", () => confirmBox("Encerrar party", "Os convidados saem da party. Quem já está na sala continua jogando.", "Encerrar", () => partyCall("party_leave")), "danger", { "data-key": "end-party" })),
+  ];
+}
+
+function guestStatus({ party, room, automatic }) {
+  if (party.step === "no_game") return "Não achei o jogo neste PC.";
+  if (party.step === "preparing") return "Preparando o modpack...";
+  if (!party.started) return `Tudo pronto. Esperando ${party.host_name} clicar em Jogar.`;
+  if (!room) return "Esperando a sala do anfitrião...";
+  return automatic
+    ? "Sala encontrada. O pedido de entrada vai sozinho quando o jogo chegar ao menu."
+    : "Sala encontrada. Com o jogo no menu, clique em Entrar na sala.";
+}
+
+function guestView(screen) {
+  const { party, game_name, note, room, profile } = screen;
+  const prepared = party.step === "ready" || party.step === "playing";
+  const code = el("input", { class: "input", style: "width:100%", readOnly: true, value: party.code, "data-key": "party-code-shown" });
+  return [
+    el("b", {}, `Party de ${party.host_name} · ${game_name}`),
+    el("p", {}, guestStatus(screen)),
+    profile ? el("p", { class: "muted small" }, `Seu perfil nesta party: "${profile}".`) : null,
+    note ? el("p", { class: "notice" }, note) : null,
+    memberList(party.members),
+    party.code ? el("div", { class: "row" }, el("div", { class: "grow" }, code), button("Copiar", () => copyText(code), "", { "data-key": "copy-code" })) : null,
+    el(
+      "div",
+      { class: "row" },
+      room && prepared ? button("Entrar na sala", () => partyCall("party_enter"), "primary", { "data-key": "enter-room" }) : null,
+      prepared ? button("Abrir o jogo", () => partyCall("party_open"), "", { "data-key": "open-game" }) : null,
+      party.step === "preparing" && note ? button("Tentar de novo", () => partyCall("party_retry"), "primary", { "data-key": "retry" }) : null,
+      button("Sair da party", () => partyCall("party_leave"), "ghost", { "data-key": "leave-party" }),
+    ),
+  ];
+}
+
+function drawParty() {
+  const screen = app.party;
+  let content;
+  if (screen.party) content = screen.party.hosting ? hostView(screen) : guestView(screen);
+  else if (screen.invites.length) content = screen.invites.map(inviteCard);
+  else content = [el("p", {}, "Nenhuma party agora.")];
+  swap(partyBody, ...content);
+}
+
+/** Botão do menu do jogo. */
+function partyFromGame() {
+  const game = app.game;
+  if (app.party.party || app.party.invites.length) return openParty();
+  const trouble = serverTrouble();
+  const online = app.net.friends.filter((f) => f.online);
+  if (trouble || !online.length) {
+    return modal("Criar party", el("p", {}, trouble || "Nenhum amigo online agora."), (close) => [button("Fechar", close, "ghost")]);
+  }
+  const choices = online.map((friend) => {
+    const box = el("input", { type: "checkbox", class: "switch", checked: true, "data-key": `invite:${friend.id}` });
+    return { friend, box, row: el("label", { class: "row" }, box, friend.name) };
+  });
+  const profile = app.profile;
+  modal(
+    `Criar party · ${game.name}`,
+    el(
+      "div",
+      { class: "field" },
+      el("p", { class: "muted small" }, `Quem for chamado entra com o perfil "${profile}". Enquanto a party durar, ele fica compartilhado com todos os seus amigos.`),
+      choices.map((c) => c.row),
+    ),
+    (close) => [
+      button("Cancelar", close, "ghost"),
+      button("Chamar", () => {
+        const friends = choices.filter((c) => c.box.checked).map((c) => c.friend.id);
+        close();
+        working(async () => {
+          const failed = await call("party_create", { game: game.id, profile, friends });
+          if (failed === undefined) return;
+          failed.forEach((message) => toast(message, true));
+          codeDraft = "";
+          await refreshParty();
+          openParty();
+        });
+      }, "primary"),
+    ],
+  );
+}

@@ -143,4 +143,42 @@ pub enum Body {
     Refuse { transfer: u32, reason: String },
     /// Mudei o meu perfil; peça de novo.
     Changed {},
+    /// Chamada para jogar. O modpack vai pelo compartilhamento `slot`.
+    PartyInvite {
+        party: String,
+        game_id: String,
+        profile: String,
+        slot: String,
+        temporary: bool,
+        /// Para o convidado perguntar à Steam dele em que sala o anfitrião está.
+        host_steam: u64,
+    },
+    /// Do convidado para o anfitrião: como ele está.
+    PartyStep { party: String, step: Step },
+    /// Do anfitrião para os convidados.
+    PartyState {
+        party: String,
+        started: bool,
+        code: String,
+        members: Vec<PartyMember>,
+    },
+    PartyEnd { party: String },
+}
+
+/// Como cada um está numa party.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Step {
+    Invited,
+    Preparing,
+    Ready,
+    Playing,
+    NoGame,
+    Left,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PartyMember {
+    pub name: String,
+    pub step: Step,
 }

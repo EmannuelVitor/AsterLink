@@ -7,6 +7,7 @@ use modlink_core::catalog::Catalog;
 use modlink_core::http::Fetch;
 use modlink_core::manager::{self, InstallEnv};
 use modlink_core::net::{Config, Node, PackInfo, Status, MAX_FRIENDS};
+use modlink_core::party::{Invite, Step};
 use modlink_core::profile::Profile;
 use modlink_core::store::{Index, Want};
 use modlink_core::sync::{Follow, Report};
@@ -945,4 +946,133 @@ fn arquivo_de_amigos_da_versao_antiga_continua_valendo() {
     friends(&amigo, &dono);
     assert_eq!(dono.node.publish_changed(&|_| false), []);
     wait_until("o modpack aparecer", || amigo.packs(&dono).len() == 1);
+}
+
+/// O anfitrião cria a party, publica o perfil e chama o amigo.
+fn chamar(dono: &Pc, amigo: &Pc) -> Invite {
+    dono.node.start_party("REPO", "Turma", 42).unwrap();
+    assert_eq!(dono.node.publish_changed(&|_| false), []);
+    dono.node.invite_to_party(amigo.node.id()).unwrap();
+    wait_until("o convite chegar", || !amigo.node.party_invites().is_empty());
+    amigo.node.party_invites().remove(0)
+}
+
+fn step_seen_by(host: &Pc) -> Option<Step> {
+    host.node.party()?.members.first().map(|m| m.step)
+}
+
+#[test]
+fn party_convite_aceito_aparece_para_os_dois() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo) = owner_and_friend(&server, tmp.path());
+
+    let invite = chamar(&dono, &amigo);
+    assert_eq!((invite.game_id.as_str(), invite.profile.as_str()), ("REPO", "Turma"));
+    assert_eq!((invite.host.as_str(), invite.host_name.as_str()), (dono.node.id(), "dono"));
+    assert_eq!((invite.host_steam, invite.temporary), (42, true));
+    assert_eq!(step_seen_by(&dono), Some(Step::Invited));
+
+    let party = amigo.node.accept_party(&invite.party).unwrap();
+    assert!(!party.hosting);
+    assert_eq!(party.step, Step::Preparing);
+    assert!(amigo.node.party_invites().is_empty());
+    wait_until("o anfitrião ver quem aceitou", || step_seen_by(&dono) == Some(Step::Preparing));
+
+    // O modpack vem pelo compartilhamento do convite.
+    wait_until("o modpack aparecer", || !amigo.packs(&dono).is_empty());
+    let name = amigo.node.follow(&invite.host, &invite.slot, false, false).unwrap();
+    amigo.sync(&name).unwrap().unwrap();
+    assert_eq!(amigo.dll(&name, "A-Um").unwrap(), "A-Um 1.0.0");
+
+    amigo.node.set_party_step(Step::Ready);
+    wait_until("o anfitrião ver pronto", || step_seen_by(&dono) == Some(Step::Ready));
+    dono.node.set_party_started();
+    wait_until("o amigo saber que começou", || amigo.node.party().unwrap().started);
+    dono.node.set_party_code("ABC123");
+    wait_until("o código chegar", || amigo.node.party().unwrap().code == "ABC123");
+    let seen = amigo.node.party().unwrap();
+    assert_eq!(seen.members[0].name, "amigo");
+    assert_eq!(seen.members[0].id, "", "convidado não recebe identidades");
+}
+
+#[test]
+fn party_encerrada_desliga_o_compartilhamento_que_ela_ligou() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo) = owner_and_friend(&server, tmp.path());
+    let invite = chamar(&dono, &amigo);
+    amigo.node.accept_party(&invite.party).unwrap();
+    wait_until("entrar", || step_seen_by(&dono) == Some(Step::Preparing));
+
+    dono.node.leave_party();
+    assert!(dono.node.party().is_none());
+    wait_until("o amigo saber do fim", || amigo.node.party().is_none());
+    assert!(!dono.node.is_shared("REPO", "Turma"));
+    assert_eq!(dono.node.publish_changed(&|_| false), []);
+    wait_until("o modpack sumir", || amigo.packs(&dono).is_empty());
+}
+
+#[test]
+fn party_nao_desliga_o_que_ja_estava_compartilhado() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo) = owner_and_friend(&server, tmp.path());
+    dono.publish("Turma");
+    let invite = chamar(&dono, &amigo);
+    assert!(!invite.temporary);
+    dono.node.leave_party();
+    assert!(dono.node.is_shared("REPO", "Turma"));
+}
+
+#[test]
+fn party_recusada_e_abandonada_aparecem_como_saiu() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo) = owner_and_friend(&server, tmp.path());
+    let invite = chamar(&dono, &amigo);
+    amigo.node.decline_party(&invite.party);
+    assert!(amigo.node.party_invites().is_empty());
+    wait_until("o anfitrião ver a recusa", || step_seen_by(&dono) == Some(Step::Left));
+
+    // Chamado de novo, pode entrar e depois sair.
+    dono.node.invite_to_party(amigo.node.id()).unwrap();
+    wait_until("o convite voltar", || !amigo.node.party_invites().is_empty());
+    let invite = amigo.node.party_invites().remove(0);
+    amigo.node.accept_party(&invite.party).unwrap();
+    wait_until("entrar", || step_seen_by(&dono) == Some(Step::Preparing));
+    amigo.node.leave_party();
+    assert!(amigo.node.party().is_none());
+    wait_until("o anfitrião ver a saída", || step_seen_by(&dono) == Some(Step::Left));
+    assert_eq!(dono.node.party().unwrap().members.len(), 1);
+}
+
+#[test]
+fn party_acaba_quando_o_anfitriao_fecha_o_app() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo) = owner_and_friend(&server, tmp.path());
+    let invite = chamar(&dono, &amigo);
+    amigo.node.accept_party(&invite.party).unwrap();
+    let data = dono.data.clone();
+    drop(dono);
+    wait_until("a party acabar", || amigo.node.party().is_none());
+
+    // E o compartilhamento que era só da party não volta com o app.
+    let again = Pc::start(config(&data, "dono", &server.url()));
+    assert!(!again.node.is_shared("REPO", "Turma"));
+}
+
+#[test]
+fn party_so_chama_com_modpack_publicado_e_so_amigo() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo) = owner_and_friend(&server, tmp.path());
+    assert!(dono.node.invite_to_party(amigo.node.id()).is_err(), "sem party");
+    dono.node.start_party("REPO", "Turma", 42).unwrap();
+    assert!(dono.node.invite_to_party(amigo.node.id()).is_err(), "ainda não publicado");
+    assert_eq!(dono.node.publish_changed(&|_| false), []);
+    let estranho = Pc::new(tmp.path(), "estranho", &server);
+    assert!(dono.node.invite_to_party(estranho.node.id()).is_err());
+    assert!(dono.node.start_party("REPO", "Turma", 42).is_err(), "já está numa");
 }

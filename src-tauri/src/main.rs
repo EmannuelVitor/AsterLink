@@ -2,6 +2,7 @@
 
 mod autosync;
 mod commands;
+mod party;
 mod state;
 
 use tauri::Manager;
@@ -12,6 +13,7 @@ fn main() {
             let state = state::AppState::start(app.handle().clone())?;
             app.manage(state);
             autosync::start(app.handle().clone());
+            party::start(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -54,7 +56,25 @@ fn main() {
             commands::install_update,
             commands::open_url,
             commands::open_folder,
+            party::party_screen,
+            party::party_create,
+            party::party_invite,
+            party::party_accept,
+            party::party_decline,
+            party::party_code,
+            party::party_leave,
+            party::party_retry,
+            party::party_open,
+            party::party_enter,
         ])
-        .run(tauri::generate_context!())
-        .expect("não foi possível abrir o ASTERLINK");
+        .build(tauri::generate_context!())
+        .expect("não foi possível abrir o ASTERLINK")
+        .run(|app, event| {
+            // Fechando o app, os convidados ficam sabendo na hora.
+            if let tauri::RunEvent::Exit = event {
+                if let Ok(node) = &app.state::<state::AppState>().network {
+                    node.leave_party();
+                }
+            }
+        });
 }

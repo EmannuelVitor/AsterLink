@@ -35,6 +35,17 @@ O perfil seguido atualiza sozinho quando o do amigo muda. Em **Meus mods** dá p
 
 O perfil seguido fica igual ao do dono: mods, versões, ligado ou desligado e configurações. Ele confere a cada 15 segundos e antes de jogar. Para mexer nele, use **Parar de seguir**. Com o jogo aberto, a atualização espera.
 
+### Party
+
+Na tela do jogo, **Criar party** chama os amigos que estão online. Quem entra ganha um perfil igual ao seu; quando você clica em **Jogar**, o jogo abre no PC de cada um.
+
+Para entrar sozinho na sua sala, o app pergunta à Steam instalada onde você está (os dois precisam ser amigos na Steam). É um uso não oficial, que uma atualização da Steam pode quebrar. O jeito de entrar varia por jogo:
+
+- **Lethal Company:** o pedido vai quando o jogo chega ao menu.
+- **Outros jogos:** o app abre o jogo apontando para a sala e mostra o botão **Entrar na sala**. Nem todo jogo aceita.
+
+Se nada disso funcionar, o anfitrião escreve o código da sala e ele aparece para todos.
+
 ### Perfil
 
 Em **Ajustes → Perfil e conexão** você escolhe uma foto sua, a cor do cartão, uma frase e o jogo favorito. Os amigos veem na aba **Amigos**; sem foto, aparece a primeira letra do nome.

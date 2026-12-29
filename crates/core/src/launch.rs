@@ -3,6 +3,7 @@
 use crate::catalog::Loader;
 use anyhow::{bail, Context, Result};
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 use std::process::Command;
 
@@ -15,12 +16,17 @@ const LINKED: [&str; 5] = [
     ".doorstop_version",
 ];
 
-pub fn link(profile_dir: &Path, game_dir: &Path, loader: &Loader) -> Result<()> {
+/// O perfil já tem o carregador de mods.
+pub fn has_loader(profile_dir: &Path, loader: &Loader) -> bool {
     let proof = match loader {
         Loader::Lovely => &["version.dll", "winmm.dll"][..],
         _ => &["winhttp.dll"][..],
     };
-    if !proof.iter().any(|f| profile_dir.join(f).is_file()) {
+    proof.iter().any(|f| profile_dir.join(f).is_file())
+}
+
+pub fn link(profile_dir: &Path, game_dir: &Path, loader: &Loader) -> Result<()> {
+    if !has_loader(profile_dir, loader) {
         bail!(
             "o perfil ainda não tem o {}. Instale qualquer mod ou o próprio carregador.",
             loader.label()
@@ -71,13 +77,31 @@ pub fn arguments(loader: &Loader, dir: &Path, modded: bool) -> Vec<String> {
 }
 
 pub fn start(steam_root: &Path, appid: &str, args: &[String]) -> Result<()> {
-    let steam = steam_root.join("steam.exe");
     if !appid.chars().all(|c| c.is_ascii_digit()) {
         bail!("id da Steam inválido");
     }
+    let mut all = vec!["-applaunch".to_string(), appid.to_string()];
+    all.extend_from_slice(args);
+    run(steam_root, &all)
+}
+
+/// Entrega à Steam um pedido de entrada feito por `party::join_link`.
+pub fn join(steam_root: &Path, link: &str) -> Result<()> {
+    if !link.starts_with("steam://joinlobby/") {
+        bail!("endereço de sala inválido");
+    }
+    run(steam_root, &[link.to_string()])
+}
+
+fn run(steam_root: &Path, args: &[String]) -> Result<()> {
+    // Para testar sem abrir jogo nenhum: anota o que iria para a Steam.
+    if let Some(file) = std::env::var_os("MODLINK_DRY_LAUNCH") {
+        let mut file = fs::OpenOptions::new().create(true).append(true).open(file)?;
+        writeln!(file, "{}", args.join(" "))?;
+        return Ok(());
+    }
+    let steam = steam_root.join("steam.exe");
     Command::new(&steam)
-        .arg("-applaunch")
-        .arg(appid)
         .args(args)
         .spawn()
         .with_context(|| format!("não deu para abrir {}", steam.display()))?;

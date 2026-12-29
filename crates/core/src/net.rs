@@ -22,6 +22,8 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
+mod party;
+
 pub use crate::server::Status;
 pub use modlink_proto::MAX_FRIENDS;
 
@@ -151,6 +153,8 @@ struct Shared {
     revision: String,
     generation: u64,
     readers: BTreeSet<String>,
+    /// Ligado por uma party: sai quando ela acaba.
+    temporary: bool,
 }
 
 /// O que este PC lembra entre uma abertura e outra (`friends.json`).
@@ -189,6 +193,7 @@ struct Inner {
     /// Perfis dos amigos já pedidos.
     cards: Mutex<HashMap<String, CardTry>>,
     serving: AtomicUsize,
+    party: Mutex<party::Parties>,
     on_change: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -204,6 +209,12 @@ impl Node {
             Ok(bytes) => serde_json::from_slice(&bytes).context("friends.json danificado")?,
             Err(_) => Book::default(),
         };
+        // O que uma party ligou não sobrevive ao app fechado.
+        let (left, shared): (Vec<_>, Vec<_>) = book.shared.drain(..).partition(|s| s.temporary);
+        book.shared = shared;
+        for old in left.into_iter().filter(|s| s.generation > 0) {
+            book.removed.push(old.slot);
+        }
         // Compartilhados pela versão anterior ainda não têm identificador.
         for shared in book.shared.iter_mut().filter(|s| s.slot.is_empty()) {
             shared.slot = hex_encode(&random_bytes::<16>());
@@ -229,6 +240,7 @@ impl Node {
             pending: Mutex::default(),
             cards: Mutex::default(),
             serving: AtomicUsize::new(0),
+            party: Mutex::default(),
             on_change: Box::new(on_change),
         });
         let weak: Weak<Inner> = Arc::downgrade(&inner);
@@ -497,7 +509,9 @@ impl Node {
                     book.removed.push(old.slot);
                 }
             }
-            _ => return Ok(()),
+            // Ligado à mão no meio de uma party: agora é para ficar.
+            (Some(position), true) => book.shared[position].temporary = false,
+            (None, false) => return Ok(()),
         }
         self.inner.save(&book)
     }
@@ -613,12 +627,7 @@ impl Node {
                 let bytes = open(&key, &slot.wrap, &context).ok()?;
                 let wrap: Wrap = serde_json::from_slice(&bytes).ok()?;
                 // O nome do jogo vira pasta: nada de caminhos.
-                let safe = !wrap.game_id.is_empty()
-                    && wrap
-                        .game_id
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-                if !safe || wrap.generation != slot.generation {
+                if !safe_id(&wrap.game_id) || wrap.generation != slot.generation {
                     return None;
                 }
                 let info = PackInfo {
@@ -1023,6 +1032,10 @@ impl Inner {
             Body::Changed {} => {
                 self.cards.lock().unwrap().remove(&from);
             }
+            Body::PartyInvite { .. }
+            | Body::PartyStep { .. }
+            | Body::PartyState { .. }
+            | Body::PartyEnd { .. } => self.party_signal(&from, body),
             Body::Answer { transfer, .. } | Body::Refuse { transfer, .. } => {
                 self.deliver(&from, transfer, Incoming::Signal(body));
             }
@@ -1285,6 +1298,7 @@ impl Inner {
                     .lock()
                     .unwrap()
                     .retain(|id, _| friends.iter().any(|f| f.id == *id && f.online));
+                self.party_presence(&friends);
                 let ids: Vec<String> = friends.iter().map(|f| f.id.clone()).collect();
                 self.drop_cards(&ids);
                 let known: Vec<Known> = friends
@@ -1304,6 +1318,9 @@ impl Inner {
                 (self.on_change)();
             }
             Event::Status => {
+                if self.client().status() != Status::Online {
+                    self.party_reconnect();
+                }
                 self.announce();
                 (self.on_change)();
             }
@@ -1311,6 +1328,13 @@ impl Inner {
             Event::Binary(data) => self.frame(&data),
         }
     }
+}
+
+/// Um identificador que veio de outro PC: letras, números, traço e sublinhado.
+fn safe_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 fn clean_name(name: &str) -> String {
@@ -1325,6 +1349,64 @@ fn clean_name(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Só o anfitrião manda na party, e convite só de amigo.
+    #[test]
+    fn party_ignora_quem_nao_e_o_anfitriao() {
+        use crate::party::{Party, Step};
+        let tmp = tempfile::tempdir().unwrap();
+        let config = Config {
+            data: tmp.path().into(),
+            name: "a".into(),
+            server: String::new(),
+            stun: Vec::new(),
+            direct: false,
+        };
+        let node = Node::start(config, || {}).unwrap();
+        let (host, other) = ("aa".repeat(32), "bb".repeat(32));
+        node.inner.party.lock().unwrap().current = Some(Party {
+            id: "p1".into(),
+            hosting: false,
+            host: host.clone(),
+            host_name: "h".into(),
+            game_id: "REPO".into(),
+            profile: "Turma".into(),
+            slot: "cc".into(),
+            temporary: true,
+            host_steam: 1,
+            started: false,
+            code: String::new(),
+            members: Vec::new(),
+            step: Step::Ready,
+        });
+        let state = |id: &str| Body::PartyState {
+            party: id.into(),
+            started: true,
+            code: "X".into(),
+            members: Vec::new(),
+        };
+        let end = Body::PartyEnd { party: "p1".into() };
+        node.inner.party_signal(&other, state("p1"));
+        node.inner.party_signal(&host, state("outra"));
+        node.inner.party_signal(&other, end.clone());
+        let current = node.party().unwrap();
+        assert!(!current.started && current.code.is_empty());
+
+        node.inner.party_signal(&other, Body::PartyInvite {
+            party: "p2".into(),
+            game_id: "REPO".into(),
+            profile: "Turma".into(),
+            slot: "dd".into(),
+            temporary: true,
+            host_steam: 2,
+        });
+        assert!(node.party_invites().is_empty(), "quem não é amigo não chama");
+
+        node.inner.party_signal(&host, state("p1"));
+        assert!(node.party().unwrap().started);
+        node.inner.party_signal(&host, end);
+        assert!(node.party().is_none());
+    }
 
     #[test]
     fn perfil_nao_sai_pela_passagem_do_servidor() {

@@ -26,7 +26,7 @@ fn text(error: anyhow::Error) -> String {
     format!("{error:#}")
 }
 
-fn supported<'a>(catalog: &'a Catalog, id: &str) -> anyhow::Result<&'a Game> {
+pub fn supported<'a>(catalog: &'a Catalog, id: &str) -> anyhow::Result<&'a Game> {
     let game = catalog
         .game(id)
         .ok_or_else(|| anyhow!("jogo desconhecido"))?;
@@ -392,25 +392,37 @@ pub fn set_enabled(
     manager::set_enabled(&mut profile, &full_name, enabled).map_err(text)
 }
 
+/// Abre o jogo pela Steam no perfil pedido. `extra` vai depois dos argumentos
+/// do carregador.
+pub fn launch_game(
+    state: &AppState,
+    game: &str,
+    profile: &str,
+    modded: bool,
+    extra: Vec<String>,
+) -> anyhow::Result<()> {
+    let (catalog, profile) = open_profile(state, game, profile)?;
+    let info = supported(&catalog, game)?;
+    let found = state.detected(&catalog);
+    let app = found
+        .get(game)
+        .ok_or_else(|| anyhow!("não achei o jogo; escolha a pasta dele"))?;
+    let steam = detect::steam_root().context("não achei a Steam")?;
+    let mut args = if modded {
+        launch::link(&profile.dir, &app.dir, &info.loader)?;
+        launch::arguments(&info.loader, &profile.dir, true)
+    } else {
+        launch::arguments(&info.loader, &app.dir, false)
+    };
+    args.extend(extra);
+    launch::start(&steam, &app.appid, &args)
+}
+
 #[tauri::command(async)]
 pub fn play(state: State<AppState>, game: String, profile: String, modded: bool) -> Reply<()> {
-    let run = || -> anyhow::Result<()> {
-        let (catalog, profile) = open_profile(&state, &game, &profile)?;
-        let info = supported(&catalog, &game)?;
-        let found = state.detected(&catalog);
-        let app = found
-            .get(&game)
-            .ok_or_else(|| anyhow!("não achei o jogo; escolha a pasta dele"))?;
-        let steam = detect::steam_root().context("não achei a Steam")?;
-        let args = if modded {
-            launch::link(&profile.dir, &app.dir, &info.loader)?;
-            launch::arguments(&info.loader, &profile.dir, true)
-        } else {
-            launch::arguments(&info.loader, &app.dir, false)
-        };
-        launch::start(&steam, &app.appid, &args)
-    };
-    run().map_err(text)
+    launch_game(&state, &game, &profile, modded, Vec::new()).map_err(text)?;
+    crate::party::host_is_playing(&state, &game, &profile, modded);
+    Ok(())
 }
 
 #[derive(Serialize)]

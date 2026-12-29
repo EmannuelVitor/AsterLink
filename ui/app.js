@@ -16,6 +16,7 @@ const app = {
   query: { text: "", sort: "downloads", page: 0 },
   net: { status: { state: "unset" }, friends: [], requests: [], outgoing: [] },
   myCode: null,
+  party: { party: null, invites: [] },
   card: { color: 0, phrase: "", game: "", photo: "" },
   busy: false,
   art: new Map(),
@@ -532,7 +533,10 @@ async function renderGame() {
     if (modded) await freshen(game.id, app.profile);
     if(window.PREVIA)return toast("Na prévia, o jogo não é iniciado.");
     const result = await call("play", { game: game.id, profile: app.profile, modded });
-    if (result !== undefined) toast("Abrindo pela Steam...");
+    if (result === undefined) return;
+    toast("Abrindo pela Steam...");
+    await refreshParty();
+    if (app.party.party?.hosting && app.party.note) toast(app.party.note, true);
   };
 
   const title = art.logo
@@ -561,6 +565,7 @@ async function renderGame() {
         ),
         entry("▶ Jogar", play(true), { class: "play", disabled: !game.installed }, `com os mods de “${app.profile}”`),
         entry("Jogar sem mods", play(false), { disabled: !game.installed }),
+        entry(app.party.party ? "Party" : "Criar party", partyFromGame, { disabled: !game.installed, "data-party-entry": "" }),
         panel("installed", "Meus mods"),
         panel("browse", "Buscar mods"),
         panel("profile", "Perfil", app.profile),
@@ -1607,11 +1612,13 @@ async function start() {
   document.getElementById("fullscreen").addEventListener("click", toggleFullscreen);
   document.addEventListener("keydown", onKey);
   document.addEventListener("mousedown", () => hints(false));
+  document.getElementById("party").addEventListener("click", () => openParty());
   hints(false);
   clock();
   setInterval(clock, 10000);
   requestAnimationFrame(pollPad);
-  await listen("net-changed", () => refreshNetwork().catch(() => {}));
+  await listen("net-changed", () => refreshNetwork().then(refreshParty).catch(() => {}));
+  await listen("party-changed", () => refreshParty());
   await listen("progress", ({ payload: [done, total, name] }) => {
     const box = document.getElementById("progress");
     box.hidden = false;
@@ -1630,6 +1637,7 @@ async function start() {
   if (!app.info.network_error) app.card = (await call("my_card")) || app.card;
   await refreshNetwork();
   show("games");
+  await refreshParty();
   lookForUpdate();
   setInterval(lookForUpdate, 6 * 60 * 60 * 1000);
 }
