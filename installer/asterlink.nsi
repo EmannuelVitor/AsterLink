@@ -5,7 +5,7 @@ Unicode true
 !include "MUI2.nsh"
 
 !ifndef VERSAO
-  !define VERSAO "0.1.2"
+  !define VERSAO "0.1.3"
 !endif
 !define REG "Software\Microsoft\Windows\CurrentVersion\Uninstall\AsterLink"
 
@@ -94,4 +94,6 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\ASTERLINK.lnk"
   Delete "$DESKTOP\ASTERLINK.lnk"
   DeleteRegKey HKCU "${REG}"
+  ; Cache do WebView2 que a janela do instalador deixa.
+  RMDir /r "$LOCALAPPDATA\br.asterlink.instalador"
 SectionEnd

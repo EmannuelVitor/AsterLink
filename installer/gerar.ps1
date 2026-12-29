@@ -32,14 +32,31 @@ catch { Write-Warning "dist\AsterLink.exe esta em uso (app aberto); ficou o anti
 
 $versao = (Get-Content src-tauri\tauri.conf.json -Raw | ConvertFrom-Json).version
 $comum = @("/V2", "/INPUTCHARSET", "UTF8", "/DVERSAO=$versao", "/DEXE=$exe")
-& $nsis @comum "/DSAIDA=$raiz\dist\AsterLink-instalar.exe" "$raiz\installer\asterlink.nsi"
-if ($LASTEXITCODE) { throw "o instalador falhou" }
+$motores = "$alvo\motor"
+New-Item -ItemType Directory -Force $motores | Out-Null
+
+# O NSIS faz a instalacao; a janela do ASTERLINK o leva dentro e o roda calado.
+function New-Instalador($motor, $saida, $extra) {
+    & $nsis @comum @extra "/DSAIDA=$motor" "$raiz\installer\asterlink.nsi"
+    if ($LASTEXITCODE) { throw "o instalador falhou" }
+    $env:ASTERLINK_MOTOR = $motor
+    # Como no app: a tela vai dentro do .exe.
+    (Get-Item installer\janela\src\main.rs).LastWriteTime = Get-Date
+    cargo build --release -p asterlink-instalador --features custom-protocol
+    $falhou = $LASTEXITCODE
+    $env:ASTERLINK_MOTOR = $null
+    if ($falhou) { throw "a janela do instalador nao compilou" }
+    Copy-Item "$alvo\release\asterlink-instalador.exe" $saida -Force
+}
+
+New-Instalador "$motores\publico.exe" "$raiz\dist\AsterLink-instalar.exe" @()
 
 if (Test-Path server\convite.txt) {
-    & $nsis @comum "/DSERVIDOR=$raiz\server\convite.txt" "/DSAIDA=$raiz\server\publico\AsterLink-instalar.exe" "$raiz\installer\asterlink.nsi"
-    if ($LASTEXITCODE) { throw "o instalador dos amigos falhou" }
+    New-Instalador "$motores\amigos.exe" "$raiz\server\publico\AsterLink-instalar.exe" @("/DSERVIDOR=$raiz\server\convite.txt")
     Write-Output "Instalador dos amigos: server\publico\AsterLink-instalar.exe"
 }
+# O motor dos amigos leva o endereco do servidor: nao fica sobrando.
+Remove-Item -Recurse -Force $motores
 Write-Output "Instalador publico: dist\AsterLink-instalar.exe"
 
 # Assina o instalador publico: o app so instala atualizacao com esta assinatura.

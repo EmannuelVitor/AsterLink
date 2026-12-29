@@ -1,0 +1,15 @@
+{
+  "productName": "ASTERLINK Instalador",
+  "identifier": "br.asterlink.instalador",
+  "build": { "frontendDist": "ui" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      { "title": "Instalar o ASTERLINK", "width": 640, "height": 430, "resizable": false, "maximizable": false, "decorations": false, "center": true }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": { "active": false, "icon": ["../../src-tauri/icons/icon.png", "../../src-tauri/icons/icon.ico"] }
+}

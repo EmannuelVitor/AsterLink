@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <title>Instalar o ASTERLINK</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="planet" aria-hidden="true"></div>
+  <header data-tauri-drag-region>
+    <span data-tauri-drag-region>Instalador</span>
+    <button type="button" id="minimize" aria-label="Minimizar">&#8211;</button>
+    <button type="button" id="close" aria-label="Fechar">&#215;</button>
+  </header>
+  <main data-tauri-drag-region>
+    <div class="brand" data-tauri-drag-region>
+      <img src="asterlink.svg" alt="">
+      <h1 data-tauri-drag-region>ASTERLINK</h1>
+    </div>
+    <p class="tagline" id="tagline">Mods e modpacks com os amigos.</p>
+
+    <div class="folder" id="where">
+      <span class="label">Instalar em</span>
+      <div class="row">
+        <span class="path" id="folder"></span>
+        <button type="button" class="link" id="change">Mudar pasta</button>
+      </div>
+    </div>
+
+    <div class="bar" id="bar" hidden><i></i></div>
+    <p class="status" id="status" role="status"></p>
+
+    <div class="actions">
+      <button type="button" class="primary" id="action" disabled>Instalar</button>
+      <span class="version" id="version"></span>
+    </div>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

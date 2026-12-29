@@ -128,7 +128,7 @@ dependencies = [
 
 [[package]]
 name = "asterlink"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -139,6 +139,19 @@ dependencies = [
  "serde_json",
  "tauri",
  "tauri-build",
+]
+
+[[package]]
+name = "asterlink-instalador"
+version = "0.1.3"
+dependencies = [
+ "anyhow",
+ "rfd",
+ "serde",
+ "tauri",
+ "tauri-build",
+ "tempfile",
+ "winreg 0.55.0",
 ]
 
 [[package]]
@@ -2464,7 +2477,7 @@ dependencies = [
 
 [[package]]
 name = "modlink-core"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2490,7 +2503,7 @@ dependencies = [
 
 [[package]]
 name = "modlink-hub"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "modlink-proto",
  "rustls",
@@ -2501,7 +2514,7 @@ dependencies = [
 
 [[package]]
 name = "modlink-proto"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305 0.10.1",
