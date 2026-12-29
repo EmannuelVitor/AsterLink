@@ -39,7 +39,8 @@ fn check(handle: &AppHandle) {
             let follow = Profile::open(&state.data, &game, &name)
                 .ok()
                 .and_then(|p| Follow::load(&p));
-            if follow.is_none() {
+            // Quem não segue ninguém, ou desligou a automática, fica como está.
+            if follow.is_none_or(|f| f.paused) {
                 continue;
             }
             let key = format!("{game}/{name}");

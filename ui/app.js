@@ -943,18 +943,40 @@ function followBanner(game, profile, follow) {
       await call("stop_following", { game, profile });
       renderPanel();
     });
+  const auto = el("input", {
+    type: "checkbox",
+    class: "switch",
+    checked: follow.auto,
+    "data-key": "auto-sync",
+    onchange: async () => {
+      await call("set_auto_sync", { game, profile, auto: auto.checked });
+      renderPanel();
+    },
+  });
+  const copy = () =>
+    working(async () => {
+      const created = await call("copy_profile", { game, profile });
+      if (!created) return;
+      chooseProfile(created);
+      toast(`Criado o perfil "${created}". Ele é seu e não muda junto com o do amigo.`);
+      renderGame();
+    });
+  const how = follow.auto
+    ? "Atualiza sozinho quando o modpack muda, mesmo com o amigo offline."
+    : "Atualização automática desligada: só muda quando você clicar em Sincronizar agora.";
   return el(
     "div",
     { class: "card" },
     el(
       "div",
       { class: "row spread" },
-      el("div", {}, el("b", {}, `Modpack "${follow.profile}" de ${follow.owner_name}`), el("div", { class: "muted small" }, "Atualiza sozinho quando o modpack muda, mesmo com o amigo offline.")),
+      el("div", {}, el("b", {}, `Modpack "${follow.profile}" de ${follow.owner_name}`), el("div", { class: "muted small" }, how)),
       el("span", { class: `chip ${follow.online ? "on" : ""}` }, follow.online ? "Amigo online" : "Amigo offline"),
     ),
     follow.error ? el("p", { class: "notice error" }, follow.error) : null,
     follow.skipped.length ? el("p", { class: "notice" }, `Fora do seu perfil, por não virem da Thunderstore: ${follow.skipped.join(", ")}`) : null,
-    el("div", { class: "row", style: "margin-top:.9rem" }, button("Sincronizar agora", sync, "primary"), button("Parar de seguir", stop, "ghost")),
+    el("div", { class: "row", style: "margin-top:.9rem" }, el("label", { class: "row" }, auto, "Sincronizar automaticamente"), button("Copiar para um perfil meu", copy, "", { "data-key": "copy-profile" })),
+    el("div", { class: "row", style: "margin-top:.6rem" }, button("Sincronizar agora", sync, "primary"), button("Parar de seguir", stop, "ghost")),
   );
 }
 

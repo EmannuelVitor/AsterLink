@@ -128,7 +128,7 @@ dependencies = [
 
 [[package]]
 name = "asterlink"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2464,7 +2464,7 @@ dependencies = [
 
 [[package]]
 name = "modlink-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2489,7 +2489,7 @@ dependencies = [
 
 [[package]]
 name = "modlink-hub"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "modlink-proto",
  "rustls",
@@ -2500,7 +2500,7 @@ dependencies = [
 
 [[package]]
 name = "modlink-proto"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305 0.10.1",

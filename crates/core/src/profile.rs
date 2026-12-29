@@ -1,6 +1,7 @@
 //! Perfis: uma pasta por perfil, com os arquivos dos mods e um `mods.json`.
 
 use crate::paths::clean_profile_name;
+use crate::sync::Follow;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -98,6 +99,25 @@ impl Profile {
         Ok(())
     }
 
+    /// Cópia independente: mesmos mods e configurações, sem seguir ninguém.
+    pub fn duplicate(data: &Path, game_id: &str, name: &str, new_name: &str) -> Result<Profile> {
+        let source = Profile::open(data, game_id, name)?;
+        let mut copy = Profile::create_unique(data, game_id, new_name)?;
+        let done = copy_dir(&source.dir, &copy.dir).and_then(|()| {
+            if Follow::load(&copy).is_some() {
+                Follow::stop(&copy)?;
+            }
+            Ok(())
+        });
+        if let Err(error) = done {
+            // Meia cópia não serve para nada.
+            let _ = fs::remove_dir_all(&copy.dir);
+            return Err(error);
+        }
+        copy.mods = source.mods;
+        Ok(copy)
+    }
+
     /// Grava em um arquivo temporário e troca, para não corromper se o app fechar.
     pub fn save(&self) -> Result<()> {
         let temporary = self.dir.join("mods.json.tmp");
@@ -111,9 +131,55 @@ impl Profile {
     }
 }
 
+fn copy_dir(from: &Path, to: &Path) -> Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else {
+            fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copia_leva_tudo_menos_o_vinculo() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut original = Profile::create(tmp.path(), "REPO", "Turma (de Ana)").unwrap();
+        original.mods.push(InstalledMod {
+            full_name: "A-Um".into(),
+            version: "1.0.0".into(),
+            enabled: true,
+            ..InstalledMod::default()
+        });
+        original.save().unwrap();
+        let files = ["BepInEx/plugins/A-Um/mod.dll", "BepInEx/config/jogo.cfg", "_local/x.zip"];
+        for file in files {
+            let path = original.dir.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, file).unwrap();
+        }
+        Follow::default().save(&original).unwrap();
+
+        let copy = Profile::duplicate(tmp.path(), "REPO", "Turma (de Ana)", "Turma").unwrap();
+        assert_eq!(copy.name, "Turma");
+        assert_eq!(copy.mods.len(), 1);
+        for file in files {
+            assert_eq!(fs::read_to_string(copy.dir.join(file)).unwrap(), file);
+        }
+        assert!(Follow::load(&copy).is_none(), "a cópia não segue ninguém");
+        assert!(Follow::load(&original).is_some(), "o original continua seguindo");
+
+        let again = Profile::duplicate(tmp.path(), "REPO", "Turma (de Ana)", "Turma").unwrap();
+        assert_eq!(again.name, "Turma (2)");
+    }
 
     #[test]
     fn create_list_delete() {

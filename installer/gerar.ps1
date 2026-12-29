@@ -62,7 +62,7 @@ if (Get-Command worker-build -ErrorAction SilentlyContinue) {
     # Quem baixa nao compila: sai o bloco [build].
     $utf8 = New-Object System.Text.UTF8Encoding $false
     $toml = [IO.File]::ReadAllText("$raiz\server\wrangler.toml", $utf8) -replace "`r", ""
-    $toml = $toml -replace '(?s)\[build\]\n.*?\n\n', '' -replace 'name = "modlink-server"', 'name = "asterlink-server"'
+    $toml = $toml -replace '(?s)\[build\]\n.*?\n\n', '' -replace '\Aname = "asterlink"', 'name = "asterlink-server"'
     [IO.File]::WriteAllText("$pacote\wrangler.toml", $toml, $utf8)
     Compress-Archive -Path "$pacote\*" -DestinationPath dist\AsterLink-servidor.zip -Force
     Write-Output "Servidor: dist\AsterLink-servidor.zip"

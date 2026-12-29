@@ -172,9 +172,16 @@ impl Pc {
         self.node.remote_packs(owner.node.id()).unwrap_or_default()
     }
 
+    /// Como a sincronização automática faz.
     fn sync(&self, profile: &str) -> Result<Option<Report>> {
         self.node
-            .sync(&self.env(), profile, &|_| Some(index()), &|_, _, _| {})
+            .sync(&self.env(), profile, false, &|_| Some(index()), &|_, _, _| {})
+    }
+
+    /// Como o botão "Sincronizar agora" faz.
+    fn sync_asked(&self, profile: &str) -> Result<Option<Report>> {
+        self.node
+            .sync(&self.env(), profile, true, &|_| Some(index()), &|_, _, _| {})
     }
 
     /// Espera a mudança do dono chegar e aplica.
@@ -454,6 +461,33 @@ fn espelha_cada_mudanca() {
     manager::uninstall(&mut dono.open("Turma"), "B-Dois").unwrap();
     dono.publish("Turma");
     assert_eq!(amigo.pull(&name).removed, ["B-Dois"]);
+}
+
+#[test]
+fn sincronizacao_desligada_so_muda_quando_pede() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo) = owner_and_friend(&server, tmp.path());
+    dono.publish("Turma");
+    let name = amigo.follow(&dono, false);
+    amigo.sync(&name).unwrap().unwrap();
+    Follow::set_paused(&amigo.open(&name), true).unwrap();
+
+    let before = amigo.packs(&dono).remove(0).revision;
+    dono.install("Turma", "A-Um", "2.0.0");
+    dono.publish("Turma");
+    wait_until("a versão nova chegar", || {
+        amigo.packs(&dono).iter().any(|p| p.revision != before)
+    });
+
+    assert!(amigo.sync(&name).unwrap().is_none(), "desligada, não mexe sozinha");
+    assert_eq!(amigo.dll(&name, "A-Um").unwrap(), "A-Um 1.0.0");
+
+    let report = amigo.sync_asked(&name).unwrap().unwrap();
+    assert_eq!(report.changed, ["A-Um"]);
+    assert_eq!(amigo.dll(&name, "A-Um").unwrap(), "A-Um 2.0.0");
+    let follow = Follow::load(&amigo.open(&name)).unwrap();
+    assert!(follow.paused, "pedir uma vez não religa a automática");
 }
 
 #[test]

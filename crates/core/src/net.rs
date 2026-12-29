@@ -547,6 +547,7 @@ impl Node {
         &self,
         env: &InstallEnv,
         local_profile: &str,
+        asked: bool,
         index: &dyn Fn(&Pack) -> Option<Arc<Index>>,
         progress: &dyn Fn(usize, usize, &str),
     ) -> Result<Option<Report>> {
@@ -554,6 +555,9 @@ impl Node {
         let mut profile = Profile::open(&self.inner.data, game_id, local_profile)?;
         let mut follow =
             Follow::load(&profile).ok_or_else(|| anyhow!("este perfil não segue ninguém"))?;
+        if follow.on_hold(asked) {
+            return Ok(None);
+        }
         if follow.slot.is_empty() {
             bail!("este perfil é da versão antiga; pare de seguir e siga de novo");
         }

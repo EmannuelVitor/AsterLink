@@ -527,6 +527,8 @@ pub struct FollowView {
     synced: bool,
     skipped: Vec<String>,
     error: Option<String>,
+    /// Sincronização automática ligada.
+    auto: bool,
 }
 
 #[derive(Serialize)]
@@ -553,6 +555,7 @@ pub fn profile_info(state: State<AppState>, game: String, profile: String) -> Re
         synced: !f.revision.is_empty(),
         skipped: f.skipped,
         error,
+        auto: !f.paused,
     });
     Ok(ProfileInfo {
         shared: node.is_some_and(|n| n.is_shared(&game, &profile)),
@@ -613,6 +616,24 @@ pub fn follow_pack(
 }
 
 #[tauri::command(async)]
+pub fn set_auto_sync(state: State<AppState>, game: String, profile: String, auto: bool) -> Reply<()> {
+    let _lock = state.writing.lock().unwrap();
+    let (_, opened) = open_profile(&state, &game, &profile).map_err(text)?;
+    Follow::set_paused(&opened, !auto).map_err(text)
+}
+
+/// Cópia do perfil para a pessoa mexer à vontade.
+#[tauri::command(async)]
+pub fn copy_profile(state: State<AppState>, game: String, profile: String) -> Reply<String> {
+    let _lock = state.writing.lock().unwrap();
+    let (_, opened) = open_profile(&state, &game, &profile).map_err(text)?;
+    let original = Follow::load(&opened).map_or_else(|| profile.clone(), |f| f.profile);
+    Profile::duplicate(&state.data, &game, &profile, &format!("{original} (meu)"))
+        .map(|copy| copy.name)
+        .map_err(text)
+}
+
+#[tauri::command(async)]
 pub fn stop_following(state: State<AppState>, game: String, profile: String) -> Reply<()> {
     let _lock = state.writing.lock().unwrap();
     let (_, opened) = open_profile(&state, &game, &profile).map_err(text)?;
@@ -636,6 +657,9 @@ pub fn sync_one(
     let info = supported(&catalog, game)?;
     let opened = Profile::open(&state.data, game, profile)?;
     let follow = Follow::load(&opened).ok_or_else(|| anyhow!("este perfil não segue ninguém"))?;
+    if follow.on_hold(force) {
+        return Ok(None);
+    }
     let node = state.network()?;
     if !force {
         // Confere antes, sem travar os outros perfis enquanto a rede responde.
@@ -675,6 +699,7 @@ pub fn sync_one(
     node.sync(
         &state.env(&catalog, info),
         profile,
+        force,
         &index,
         &|done, total, name| state.progress(done, total, name),
     )

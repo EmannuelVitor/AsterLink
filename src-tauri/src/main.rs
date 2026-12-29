@@ -45,6 +45,8 @@ fn main() {
             commands::set_shared,
             commands::follow_pack,
             commands::stop_following,
+            commands::set_auto_sync,
+            commands::copy_profile,
             commands::sync_profile,
             commands::open_url,
             commands::open_folder,

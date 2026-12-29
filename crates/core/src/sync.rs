@@ -35,9 +35,23 @@ pub struct Follow {
     pub from_friend: bool,
     #[serde(default)]
     pub skipped: Vec<String>,
+    /// Sincronização automática desligada: só muda quando a pessoa pede.
+    #[serde(default)]
+    pub paused: bool,
 }
 
 impl Follow {
+    /// `asked`: a pessoa clicou em sincronizar.
+    pub fn on_hold(&self, asked: bool) -> bool {
+        self.paused && !asked
+    }
+
+    pub fn set_paused(profile: &Profile, paused: bool) -> Result<()> {
+        let mut follow = Follow::load(profile).context("este perfil não segue ninguém")?;
+        follow.paused = paused;
+        follow.save(profile)
+    }
+
     pub fn load(profile: &Profile) -> Option<Follow> {
         serde_json::from_slice(&fs::read(profile.dir.join(FILE)).ok()?).ok()
     }
