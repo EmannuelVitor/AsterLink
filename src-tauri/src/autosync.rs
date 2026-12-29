@@ -11,8 +11,17 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
 const EVERY: Duration = Duration::from_secs(15);
+/// Perfis são leves e não esperam a sincronização dos modpacks.
+const CARDS_EVERY: Duration = Duration::from_secs(3);
 
 pub fn start(handle: AppHandle) {
+    let cards = handle.clone();
+    thread::spawn(move || loop {
+        thread::sleep(CARDS_EVERY);
+        if let Ok(node) = &cards.state::<AppState>().network {
+            node.fetch_cards();
+        }
+    });
     thread::spawn(move || loop {
         thread::sleep(EVERY);
         check(&handle);

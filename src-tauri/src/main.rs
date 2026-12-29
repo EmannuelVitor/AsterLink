@@ -36,6 +36,8 @@ fn main() {
             commands::import_code,
             commands::network,
             commands::my_code,
+            commands::my_card,
+            commands::save_card,
             commands::add_code,
             commands::answer_request,
             commands::unfriend,
@@ -48,6 +50,8 @@ fn main() {
             commands::set_auto_sync,
             commands::copy_profile,
             commands::sync_profile,
+            commands::check_update,
+            commands::install_update,
             commands::open_url,
             commands::open_folder,
         ])

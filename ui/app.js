@@ -16,6 +16,7 @@ const app = {
   query: { text: "", sort: "downloads", page: 0 },
   net: { status: { state: "unset" }, friends: [], requests: [], outgoing: [] },
   myCode: null,
+  card: { color: 0, phrase: "", game: "", photo: "" },
   busy: false,
   art: new Map(),
 };
@@ -1089,86 +1090,6 @@ function serverTrouble() {
   );
 }
 
-const profileArt = [
-  // Gato lunar
-  `<circle cx="32" cy="32" r="32" fill="#60579F"/>
-  <path d="M2 42Q8 26 31 15T60 19Q52 6 28 19T2 42" fill="#A597F0"/>
-  <path d="M31 3q0 5 5 6-5 0-5 5-1-5-5-5 4-1 5-6M7 27l1 3 3 1-3 1-1 3-1-3-3-1 3-1Z" fill="#F9F3FF"/>
-  <circle cx="55" cy="21" r="2" fill="#FFCCDF"/>
-  <g transform="rotate(-6 32 34)">
-    <path d="M15 59Q17 46 32 46T49 59Q32 69 15 59" fill="#211E47"/>
-    <path d="M22 62L19 51H45L42 62 32 58Z" fill="#8B79DB"/>
-    <path d="M11 30Q7 6 16 12L25 19Q32 17 39 19L48 12Q57 6 53 30C63 49 46 55 32 55S1 49 11 30" fill="#B19AE9"/>
-    <path d="M11 30Q7 6 16 12L25 19Q32 17 39 19L48 12Q56 7 52 30Q56 39 49 46Q31 57 13 46Q6 40 11 30" fill="#DFCCFF"/>
-    <path d="M15 17l7 6-8 4Zm34 0-7 6 8 4Z" fill="#D37EAD"/>
-    <path d="M13 35C14 26 23 25 32 27C41 25 50 26 51 35S45 49 32 49 12 45 13 35" fill="#171839"/>
-    <path d="M16 34Q18 27 31 29L23 33Q19 36 16 34" fill="#3B376A"/>
-    <path d="M23 34v4m18-4v4" stroke="#9EEDFF" stroke-width="4.5" stroke-linecap="round"/>
-    <path d="M28 41q2 3 4 0 2 3 4 0" fill="none" stroke="#FFF5FE" stroke-width="1.8" stroke-linecap="round"/>
-    <path d="M17 41h4m22 0h4" stroke="#F993B4" stroke-width="2" stroke-linecap="round"/>
-    <path d="M32 19l1.8 3 3.2 1-3.2 1.4-1.8 3-1.8-3L27 23l3.2-1Z" fill="#FEFBFF"/>
-    <path d="M32 52l5 5-5 5-5-5Z" fill="#FFC7D9"/>
-  </g>`,
-
-  // Raposa solar
-  `<circle cx="32" cy="32" r="32" fill="#8B475E"/>
-  <circle cx="34" cy="33" r="26" fill="#BC6173"/>
-  <path d="M33 4Q33 9 38 10Q33 10 33 15Q32 10 28 10Q32 9 33 4M5 24l1 3 3 1-3 1-1 3-1-3-3-1 3-1Z" fill="#FFDBBB"/>
-  <circle cx="57" cy="25" r="1.7" fill="#FFE7DB"/>
-  <g transform="rotate(6 32 34)">
-    <path d="M14 58Q16 46 32 46Q48 46 50 58Q32 70 14 58" fill="#24203A"/>
-    <path d="M16 55Q32 65 48 55L45 51H19Z" fill="#E28D85"/>
-    <path d="M12 30Q7 20 11 10Q20 10 26 20Q32 18 38 20Q44 10 53 10Q57 20 52 30L58 38L53 39 56 42Q50 48 40 51Q32 57 24 51Q14 48 8 42L11 39 6 38Z" fill="#FD916F"/>
-    <path d="M14 15Q15 16 22 24L15 28Q12 22 14 15M50 15Q49 16 42 24L49 28Q52 22 50 15" fill="#713649"/>
-    <path d="M13 31Q20 26 32 39Q44 26 51 31L58 38L53 39 56 42Q50 48 40 51Q32 57 24 51Q14 48 8 42L11 39 6 38Z" fill="#FFF0D9"/>
-    <path d="M17 37q4-6 8-1m14 0q4-5 8 1" fill="none" stroke="#341D37" stroke-width="3.2" stroke-linecap="round"/>
-    <path d="M28 39q4-2 8 0 0 3-4 4-4-1-4-4" fill="#341D37"/>
-    <path d="M28 45Q32 48 36 45" fill="none" stroke="#572F43" stroke-width="1.7" stroke-linecap="round"/>
-    <path d="M16 41h5m22 0h5" stroke="#F8948C" stroke-width="2.5" stroke-linecap="round"/>
-    <path d="M32 21q0 5 5 6-5 1-5 6-1-5-5-6 4-1 5-6" fill="#FFE6B4"/>
-    <path d="M32 53l4 4-4 4-4-4Z" fill="#FFE6B4"/>
-  </g>`,
-
-  // Coelho de gelo
-  `<circle cx="32" cy="32" r="32" fill="#365E9B"/>
-  <path d="M1 39Q9 22 36 17Q53 14 61 24Q53 19 36 21Q12 25 1 39" fill="#6097DB"/>
-  <path d="M10 17q0 4 4 5-4 1-4 5-1-4-4-5 3-1 4-5M55 24l1 3 3 1-3 1-1 3-1-3-3-1 3-1Z" fill="#DAFAFF"/>
-  <circle cx="52" cy="15" r="1.6" fill="#ACEEFF"/>
-  <g transform="rotate(-5 32 34)">
-    <path d="M15 59Q17 46 32 46T49 59Q32 69 15 59" fill="#16264D"/>
-    <path d="M16 56L25 62 32 57 39 62 48 56 42 51H22Z" fill="#4398D6"/>
-    <path d="M19 28C11 15 17 1 24 5Q29 8 30 25L35 26C34 11 38 4 45 6Q54 9 47 29Q57 33 53 46C48 59 16 59 11 46Q7 33 19 28" fill="#B5E2FF"/>
-    <path d="M19 28C11 15 17 1 24 5Q29 8 30 25L35 26C34 11 38 4 45 6Q54 9 47 29C64 59 0 59 19 28" fill="#E4F9FF"/>
-    <path d="M23 26Q17 10 22 10Q25 10 26 24Zm15-2Q40 10 44 11Q48 12 42 26Z" fill="#FFACCF"/>
-    <path d="M20 26Q32 19 44 27L41 30H23Z" fill="#E4F9FF"/>
-    <path d="M23 35v4m18-4v4" stroke="#19284D" stroke-width="4.2" stroke-linecap="round"/>
-    <path d="M30 41l2 2 2-2m-5 5 3-3 3 3" fill="none" stroke="#31355F" stroke-width="1.7" stroke-linecap="round"/>
-    <path d="M16 42h5m22 0h5" stroke="#F8A6C1" stroke-width="2.5" stroke-linecap="round"/>
-    <path d="M12 33Q6 34 7 41Q8 46 14 46V33ZM52 33Q58 34 57 41Q56 46 50 46V33Z" fill="#19284D"/>
-    <path d="M10 36v6m44-6v6" stroke="#87EBFF" stroke-width="2.7" stroke-linecap="round"/>
-    <path d="M32 52l5 5-5 5-5-5Z" fill="#97F3FF"/>
-  </g>`,
-
-  // Pinguim polar
-  `<circle cx="32" cy="32" r="32" fill="#367785"/>
-  <circle cx="32" cy="33" r="26" fill="#69B6B3"/>
-  <path d="M13 11q0 5 5 6-5 0-5 5-1-5-5-5 4-1 5-6M54 19l1 3 3 1-3 1-1 3-1-3-3-1 3-1Z" fill="#DDFFF9"/>
-  <circle cx="46" cy="9" r="2" fill="#AFFAE6"/>
-  <g transform="rotate(5 32 34)">
-    <path d="M12 57Q21 48 11 44C4 1 60 1 53 44Q43 48 52 57Q32 70 12 57" fill="#13243F"/>
-    <path d="M15 38Q16 24 23 21Q14 23 15 38" fill="#50719B"/>
-    <path d="M32 28C13 12 6 48 22 51Q32 55 42 51C58 48 51 12 32 28" fill="#EEFEFB"/>
-    <path d="M22 34v3" stroke="#12243D" stroke-width="4.3" stroke-linecap="round"/>
-    <path d="M38 37l6-3" stroke="#12243D" stroke-width="3" stroke-linecap="round"/>
-    <path d="M25 40L32 36 39 40 32 46Z" fill="#FAAC61"/>
-    <path d="M25 40L32 36 39 40 32 41Z" fill="#FFCF75"/>
-    <path d="M17 41h5m20 0h5" stroke="#FFA8AF" stroke-width="2.5" stroke-linecap="round"/>
-    <path d="M14 47Q32 56 50 47L52 54Q32 63 12 54Z" fill="#80EADB"/>
-    <path d="M32 51l5 5-5 5-5-5Z" fill="#FBF5D7"/>
-    <path d="M32 12q0 5 5 6-5 1-5 6-1-5-5-6 4-1 5-6" fill="#86E8E1"/>
-  </g>`
-];
-
 function pictogram(key,text,onclick,kind='',attrs={}){
   const btn=button(text,onclick,kind,attrs);
   btn.prepend(glyph(key));
@@ -1177,14 +1098,41 @@ function pictogram(key,text,onclick,kind='',attrs={}){
 function iconAction(key,label,onclick,id){
   return el('button',{type:'button',class:'solo','data-key':id,'aria-label':label,title:label,onclick},glyph(key));
 }
+// Sem foto, aparece a primeira letra do nome.
+const CARD_COLORS=['#ffb8c9','#9fdcff','#b9a7ff','#8ee6cf','#ffd58a','#ffab91'];
+const COLOR_NAMES=['Automática','Rosa','Azul','Violeta','Menta','Dourado','Coral'];
+function cardColor(person){
+  const chosen=person.card?.color;
+  if(chosen)return CARD_COLORS[chosen-1];
+  // O nome é o mesmo nos dois PCs, então a cor automática também.
+  const hash=[...String(person.name||'')].reduce((sum,c)=>sum+c.codePointAt(0),0);
+  return CARD_COLORS[hash%CARD_COLORS.length];
+}
 function portrait(person){
-  const ids={ana:0,bruno:1,caio:2,duda:3};
-  const hash=[...String(person.id)].reduce((sum,c)=>sum+c.charCodeAt(0),0);
-  const i=Object.hasOwn(ids,person.id)?ids[person.id]:hash%profileArt.length;
-  const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
-  svg.setAttribute('viewBox','0 0 64 64');svg.setAttribute('aria-hidden','true');
-  svg.innerHTML=profileArt[i];
-  return el('span',{class:'portrait'},svg);
+  const photo=person.card?.photo;
+  const box=el('span',{class:'portrait'},photo
+    ?el('img',{src:'data:image/jpeg;base64,'+photo,alt:''})
+    :el('span',{class:'initial','aria-hidden':'true'},([...String(person.name||'').trim()][0]||'?').toUpperCase()));
+  box.style.setProperty('--card',cardColor(person));
+  return box;
+}
+/** Recorta no meio, reduz e redesenha: os dados escondidos da foto ficam para trás. */
+async function photoFrom(file){
+  const bitmap=await createImageBitmap(file);
+  const side=Math.min(bitmap.width,bitmap.height);
+  const canvas=document.createElement('canvas');
+  canvas.width=canvas.height=256;
+  const pen=canvas.getContext('2d');
+  pen.fillStyle='#fff';
+  pen.fillRect(0,0,256,256);
+  pen.imageSmoothingQuality='high';
+  pen.drawImage(bitmap,(bitmap.width-side)/2,(bitmap.height-side)/2,side,side,0,0,256,256);
+  bitmap.close();
+  for(const quality of [.86,.7,.55,.4]){
+    const data=canvas.toDataURL('image/jpeg',quality).split(',')[1];
+    if(data.length*.75<=95*1024)return data;
+  }
+  throw new Error('a foto ficou grande demais');
 }
 async function copyText(input){
   let done=false;
@@ -1204,10 +1152,14 @@ function ticket(){
     }
   },'copy-code');
   copy.disabled=!app.myCode;
+  const me={name:app.info.player_name||'Você',card:app.card};
   const id=el('div',{class:'ticket'},
-    el('div',{class:'ticket-top'},el('span',{class:'ticket-brand'},'ASTERLINK'),el('strong',{class:'clip'},app.info.player_name||'Você')),
+    el('div',{class:'ticket-top'},el('span',{class:'ticket-brand'},'ASTERLINK'),
+      el('div',{class:'ticket-me'},portrait(me),el('div',{class:'ticket-who'},el('strong',{class:'clip'},me.name),
+        app.card.phrase?el('span',{class:'clip'},app.card.phrase):null))),
     el('div',{class:'ticket-stub'},el('div',{class:'grow'},el('label',{},'Código de amigo',mine)),copy)
   );
+  if(app.card.color)id.style.background=CARD_COLORS[app.card.color-1];
   const statusIcon=glyph(app.info.visible?'eye':'offline');
   const visible=el('input',{type:'checkbox',class:'switch',checked:app.info.visible,'data-key':'visible',
     onchange:async()=>{
@@ -1274,7 +1226,11 @@ function friendsLive(){
     await call('answer_request',{id:r.id,accept});await refreshNetwork();
     if(!app.net.requests.some(p=>p.id===r.id))toast(accept?r.name+' agora está na sua lista.':'Pedido recusado.');
   };
-  const bio=(f,desc)=>el('div',{class:'person-copy'},el('div',{class:'person-name'},el('strong',{class:'clip'},f.name),el('span',{class:'friend-tag'},'#'+f.code)),desc);
+  const bio=(f,...desc)=>el('div',{class:'person-copy'},el('div',{class:'person-name'},el('strong',{class:'clip'},f.name),el('span',{class:'friend-tag'},'#'+f.code)),desc);
+  const about=({card})=>{
+    const parts=[card.phrase,card.game?'Favorito: '+card.game:''].filter(Boolean);
+    return parts.length?el('p',{class:'person-about'},parts.join(' · ')):null;
+  };
   const requestRows=app.net.requests.map(r=>el('article',{class:'person request'},
     portrait(r),bio(r,el('p',{},'Confira se o número é o mesmo nos dois PCs.')),
     el('div',{class:'people-tools'},
@@ -1283,7 +1239,7 @@ function friendsLive(){
   const incomingFocused=requests.contains(document.activeElement);
   swap(requests,requestRows.length?peopleHeading('Pedidos recebidos',String(requestRows.length)):null,requestRows);
   const rows=[...app.net.friends].sort((a,b)=>Number(b.online)-Number(a.online)||a.name.localeCompare(b.name,'pt-BR')).map(f=>el('article',{class:'person'},portrait(f),
-    bio(f,el('p',{class:'presence-state '+(f.online?'here':'away')},f.online?'Online':'Offline')),
+    bio(f,el('p',{class:'presence-state '+(f.online?'here':'away')},f.online?'Online':'Offline'),about(f)),
     el('div',{class:'people-tools'},pictogram('packs','Modpacks',()=>friendPacks(f),'open-pack',{'data-key':'packs:'+f.id}),
     iconAction('more','Opções de '+f.name,options(f),'extra:'+f.id))));
   const hadFriendFocus=friends.contains(document.activeElement);
@@ -1310,6 +1266,7 @@ async function renderFriends(){
     return;
   }
   app.myCode||=await call('my_code')||'';
+  app.card=await call('my_card')||app.card;
   if(app.view!=='friends')return;
   const list=el('div',{class:'roster'},
     el('div',{id:'server'}),el('section',{id:'requests'}),el('section',{id:'friends'}),el('section',{id:'outgoing'}));
@@ -1326,27 +1283,82 @@ function renderSettings(){
   backdrop(null);
   const formName=el('input',{class:'input',id:'friend-name',value:app.info.player_name,maxLength:40,'data-key':'name'});
   const url=el('input',{class:'input',id:'server-url',value:app.info.server_url,placeholder:'https://…workers.dev/sua-chave',maxLength:200,'data-key':'server',spellcheck:false});
+  // O que está na tela, ainda sem salvar.
+  const draft={...app.card};
+  const cardChanged=()=>['color','phrase','game','photo'].some(key=>draft[key]!==app.card[key]);
   const save=pictogram('save','Salvar alterações',async()=>{
     save.disabled=true;
-    const ok=await saveSettings({player_name:formName.value.trim(),server_url:url.value.trim()});
+    let ok=await saveSettings({player_name:formName.value.trim(),server_url:url.value.trim()});
+    if(ok&&cardChanged()){
+      const saved=await call('save_card',{card:draft});
+      if(saved){app.card=saved;Object.assign(draft,saved)}
+      ok=Boolean(saved);
+    }
     if(ok){toast('Alterações salvas.');await refreshNetwork()}
     changed();
   },'primary',{disabled:true});
-  const changed=()=>save.disabled=!formName.value.trim()||(formName.value.trim()===app.info.player_name&&url.value.trim()===app.info.server_url);
+  const preview=el('div',{class:'photo-preview'});
+  const drawPreview=()=>preview.replaceChildren(portrait({name:formName.value,card:draft}));
+  const changed=()=>{
+    save.disabled=!formName.value.trim()||(formName.value.trim()===app.info.player_name&&url.value.trim()===app.info.server_url&&!cardChanged());
+    drawPreview();
+  };
   [formName,url].forEach(field=>field.addEventListener('input',changed));
+  const file=el('input',{type:'file',accept:'image/*',hidden:true,id:'photo-file'});
+  const removePhoto=button('Remover foto',()=>{draft.photo='';removePhoto.disabled=true;changed()},'ghost',{disabled:!draft.photo,'data-key':'no-photo'});
+  file.addEventListener('change',async()=>{
+    const chosen=file.files[0];
+    file.value='';
+    if(!chosen)return;
+    try{draft.photo=await photoFrom(chosen)}catch{toast('Não deu para abrir essa imagem.',true);return}
+    removePhoto.disabled=false;
+    changed();
+  });
+  const swatches=COLOR_NAMES.map((name,index)=>{
+    const swatch=el('button',{type:'button',class:'swatch','aria-label':name,title:name,'aria-pressed':String(draft.color===index),'data-key':'color:'+index,onclick:()=>{
+      draft.color=index;
+      swatches.forEach((other,i)=>other.setAttribute('aria-pressed',String(i===index)));
+      changed();
+    }},index?'':'A');
+    if(index)swatch.style.background=CARD_COLORS[index-1];
+    return swatch;
+  });
+  const phrase=el('input',{class:'input',id:'card-phrase',value:draft.phrase,maxLength:60,placeholder:'Uma frase sua','data-key':'phrase'});
+  phrase.addEventListener('input',()=>{draft.phrase=phrase.value.trim();changed()});
+  const favorite=el('select',{class:'input',id:'card-game','data-key':'favorite'});
+  const fillGames=()=>{
+    const names=new Set(app.games.filter(g=>!g.server).map(g=>g.name));
+    if(draft.game)names.add(draft.game);
+    favorite.replaceChildren(el('option',{value:''},'Nenhum'),
+      ...[...names].sort((a,b)=>a.localeCompare(b,'pt-BR')).map(name=>el('option',{value:name},name)));
+    favorite.value=draft.game;
+  };
+  fillGames();
+  if(!app.games.length)call('list_games').then(games=>{if(games){app.games=games;fillGames()}});
+  favorite.addEventListener('change',()=>{draft.game=favorite.value;changed()});
+  drawPreview();
   const profile=el('section',{class:'panel-content','aria-label':'Perfil e conexão'},
     el('h2',{},'Perfil e conexão'),
+    el('div',{class:'photo-field'},preview,
+      el('div',{class:'photo-tools'},
+        el('div',{class:'photo-buttons'},button('Escolher foto',()=>file.click(),'',{'data-key':'photo'}),removePhoto,file),
+        el('small',{},'A foto e o resto do perfil vão direto do seu PC para o dos amigos. O servidor não recebe.'))),
     el('label',{class:'pref-field'},el('span',{},glyph('user'),'Nome para os amigos'),formName),
     el('label',{class:'pref-field'},el('span',{},glyph('server'),'Endereço do servidor'),url,
       el('small',{},'Use o mesmo endereço dos seus amigos, com a chave de convite no fim. O servidor guarda os vínculos de amizade e os modpacks cifrados.')),
     save);
+  url.closest('label').before(
+    el('div',{class:'pref-field'},el('span',{},'Cor do cartão'),el('div',{class:'swatches',role:'group','aria-label':'Cor do cartão'},swatches)),
+    el('label',{class:'pref-field'},el('span',{},'Frase'),phrase),
+    el('label',{class:'pref-field'},el('span',{},'Jogo favorito'),favorite));
   const shortcut=(label,keys,pad)=>el('div',{class:'binding'},el('span',{},label),el('div',{},keys.map(k=>el('kbd',{},k))),pad?el('kbd',{},pad):null);
   const keys=el('section',{class:'panel-content','aria-label':'Controles'},el('h2',{},'Controles'),
     el('div',{class:'binding cap'},el('span',{},'Ação'),el('span',{},'Teclado'),el('span',{},'Controle')),
     shortcut('Navegar',['←','↑','↓','→'],'Direcional'),shortcut('Selecionar',['Enter'],'A'),shortcut('Voltar',['Esc'],'B'),
     shortcut('Trocar de aba',['Q','E'],'LB / RB'),shortcut('Favoritar',['F'],'X'),shortcut('Buscar jogos',['Ctrl','K']),shortcut('Tela cheia',['F11']));
   const about=el('section',{class:'panel-content about','aria-label':'Sobre'},el('h2',{},'Sobre'),
-    el('img',{src:document.querySelector('.brand img').src,alt:''}),el('h3',{},'ASTERLINK'),el('p',{},'Versão 0.1 · Rosa Astral'),
+    el('img',{src:document.querySelector('.brand img').src,alt:''}),el('h3',{},'ASTERLINK'),el('p',{},`Versão ${app.info.version} · Rosa Astral`),
+    el('p',{},button('Procurar atualização',()=>lookForUpdate(true),'',{'data-key':'check-update'})),
     el('p',{},'Inspirado no r2modman de ebkr, sob licença MIT. Mods e capas vêm da Thunderstore.'),
     window.PREVIA?el('p',{},'Prévia com dados simulados. Os jogos e mods do seu PC não são alterados.'):null);
   const sound=station.controls();
@@ -1615,8 +1627,46 @@ async function start() {
   });
   await listen("sync-failed", ({ payload: [profile, message] }) => toast(`"${profile}": ${message}`, true));
   app.info = await invoke("get_state");
+  if (!app.info.network_error) app.card = (await call("my_card")) || app.card;
   await refreshNetwork();
   show("games");
+  lookForUpdate();
+  setInterval(lookForUpdate, 6 * 60 * 60 * 1000);
+}
+
+/* ---------- versão nova do app ---------- */
+
+/** `asked`: a pessoa clicou em "Procurar atualização", então responde mesmo sem novidade. */
+async function lookForUpdate(asked = false) {
+  try {
+    app.update = await invoke("check_update");
+    const badge = document.getElementById("update");
+    badge.hidden = !app.update;
+    if (app.update) {
+      badge.textContent = `Atualizar para ${app.update.version}`;
+      badge.onclick = installUpdate;
+    } else if (asked) {
+      toast("Você já está na versão mais nova.");
+    }
+  } catch (error) {
+    // Sem internet ao abrir não é problema que mereça aviso.
+    if (asked) toast(`Não consegui procurar atualização. ${error}`, true);
+  }
+}
+
+function installUpdate() {
+  const { version, installable } = app.update;
+  if (!installable) return call("open_url", { url: "https://github.com/EmannuelVitor/AsterLink/releases/latest" });
+  confirmBox(
+    "Atualizar o ASTERLINK",
+    `O app fecha, instala a versão ${version} e abre de novo. Seus perfis são mantidos.`,
+    "Atualizar",
+    () =>
+      working(async () => {
+        toast("Baixando a atualização...");
+        await call("install_update");
+      }),
+  );
 }
 
 /* Sons locais. Não há reprodução ao passar o mouse. */

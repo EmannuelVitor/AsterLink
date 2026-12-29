@@ -5,9 +5,13 @@ Unicode true
 !include "MUI2.nsh"
 
 !ifndef VERSAO
-  !define VERSAO "0.1.1"
+  !define VERSAO "0.1.2"
 !endif
 !define REG "Software\Microsoft\Windows\CurrentVersion\Uninstall\AsterLink"
+
+!include "FileFunc.nsh"
+; Ligado pelo botão "Atualizar" do app (/S /ATUALIZAR).
+Var Atualizando
 
 Name "ASTERLINK"
 OutFile "${SAIDA}"
@@ -34,22 +38,51 @@ VIAddVersionKey /LANG=${LANG_PORTUGUESEBR} "FileVersion" "${VERSAO}"
 VIAddVersionKey /LANG=${LANG_PORTUGUESEBR} "ProductVersion" "${VERSAO}"
 VIAddVersionKey /LANG=${LANG_PORTUGUESEBR} "LegalCopyright" "MIT"
 
+Function .onInit
+  StrCpy $Atualizando 0
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/ATUALIZAR" $1
+  ${IfNot} ${Errors}
+    StrCpy $Atualizando 1
+  ${EndIf}
+FunctionEnd
+
 Section
   SetOutPath "$INSTDIR"
+  ; O app que pediu a atualização ainda está fechando: espera soltar o arquivo.
+  ${If} $Atualizando == 1
+    StrCpy $2 0
+    ${Do}
+      Delete "$INSTDIR\AsterLink.exe"
+      ${IfNotThen} ${FileExists} "$INSTDIR\AsterLink.exe" ${|} ${ExitDo} ${|}
+      IntOp $2 $2 + 1
+      ${If} $2 > 60
+        Abort
+      ${EndIf}
+      Sleep 500
+    ${Loop}
+  ${EndIf}
   File "/oname=AsterLink.exe" "${EXE}"
   ; Só o instalador dos amigos traz o endereço do servidor.
   !ifdef SERVIDOR
     File "/oname=servidor.txt" "${SERVIDOR}"
   !endif
   WriteUninstaller "$INSTDIR\desinstalar.exe"
-  CreateShortcut "$SMPROGRAMS\ASTERLINK.lnk" "$INSTDIR\AsterLink.exe"
-  CreateShortcut "$DESKTOP\ASTERLINK.lnk" "$INSTDIR\AsterLink.exe"
+  ; Numa atualização, não recria o atalho que a pessoa apagou.
+  ${If} $Atualizando == 0
+    CreateShortcut "$SMPROGRAMS\ASTERLINK.lnk" "$INSTDIR\AsterLink.exe"
+    CreateShortcut "$DESKTOP\ASTERLINK.lnk" "$INSTDIR\AsterLink.exe"
+  ${EndIf}
   WriteRegStr HKCU "${REG}" "DisplayName" "ASTERLINK"
   WriteRegStr HKCU "${REG}" "DisplayVersion" "${VERSAO}"
   WriteRegStr HKCU "${REG}" "DisplayIcon" "$INSTDIR\AsterLink.exe"
   WriteRegStr HKCU "${REG}" "UninstallString" '"$INSTDIR\desinstalar.exe"'
   WriteRegDWORD HKCU "${REG}" "NoModify" 1
   WriteRegDWORD HKCU "${REG}" "NoRepair" 1
+  ${If} $Atualizando == 1
+    Exec '"$INSTDIR\AsterLink.exe"'
+  ${EndIf}
 SectionEnd
 
 ; Perfis e mods em %APPDATA%\AsterLink ficam.

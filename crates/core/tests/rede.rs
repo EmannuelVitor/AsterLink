@@ -2,6 +2,7 @@
 //! Worker) rodando em 127.0.0.1.
 
 use anyhow::{bail, Result};
+use modlink_core::card::Card;
 use modlink_core::catalog::Catalog;
 use modlink_core::http::Fetch;
 use modlink_core::manager::{self, InstallEnv};
@@ -626,6 +627,76 @@ fn falha_na_loja_tenta_de_novo() {
     assert!(amigo.sync(&name).is_err());
     amigo.store.offline.store(false, Ordering::SeqCst);
     assert_eq!(amigo.sync(&name).unwrap().unwrap().from_store, 1);
+}
+
+fn card(phrase: &str) -> Card {
+    Card {
+        color: 2,
+        phrase: phrase.into(),
+        game: "R.E.P.O.".into(),
+        photo: "/9j/4AAQSkZJRg==".into(),
+    }
+}
+
+fn card_of(pc: &Pc, friend: &Pc) -> Card {
+    pc.node.friend_card(friend.node.id())
+}
+
+/// Como o app faz de tempos em tempos.
+fn wait_card(pc: &Pc, friend: &Pc, expected: &Card) {
+    wait_until("o perfil chegar", || {
+        pc.node.fetch_cards();
+        card_of(pc, friend) == *expected
+    });
+}
+
+#[test]
+fn perfil_vai_direto_e_fica_guardado() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dono = Pc::direct(tmp.path(), "dono", &server);
+    let amigo = Pc::direct(tmp.path(), "amigo", &server);
+    friends(&amigo, &dono);
+    dono.node.set_card(card("primeira")).unwrap();
+    assert_eq!(dono.node.my_card(), card("primeira"));
+    wait_card(&amigo, &dono, &card("primeira"));
+
+    // Mudou: o aviso faz o amigo pedir de novo, sem esperar.
+    dono.node.set_card(card("segunda")).unwrap();
+    wait_card(&amigo, &dono, &card("segunda"));
+
+    // Com o dono fora, o perfil guardado continua.
+    let id = dono.node.id().to_string();
+    drop(dono);
+    wait_until("o dono sair", || !amigo.node.friends()[0].online);
+    amigo.node.fetch_cards();
+    assert_eq!(amigo.node.friend_card(&id), card("segunda"));
+}
+
+#[test]
+fn perfil_nunca_passa_pelo_servidor() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo) = owner_and_friend(&server, tmp.path());
+    dono.node.set_card(card("só direto")).unwrap();
+    for _ in 0..3 {
+        amigo.node.fetch_cards();
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(card_of(&amigo, &dono), Card::default());
+}
+
+#[test]
+fn desfazer_a_amizade_apaga_o_perfil_guardado() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dono = Pc::direct(tmp.path(), "dono", &server);
+    let amigo = Pc::direct(tmp.path(), "amigo", &server);
+    friends(&amigo, &dono);
+    dono.node.set_card(card("tchau")).unwrap();
+    wait_card(&amigo, &dono, &card("tchau"));
+    dono.node.unfriend(amigo.node.id()).unwrap();
+    wait_until("apagar", || card_of(&amigo, &dono) == Card::default());
 }
 
 /// Responde como um servidor STUN: diz a cada um o endereço de onde perguntou.

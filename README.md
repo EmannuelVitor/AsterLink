@@ -35,6 +35,12 @@ O perfil seguido atualiza sozinho quando o do amigo muda. Em **Meus mods** dá p
 
 O perfil seguido fica igual ao do dono: mods, versões, ligado ou desligado e configurações. Ele confere a cada 15 segundos e antes de jogar. Para mexer nele, use **Parar de seguir**. Com o jogo aberto, a atualização espera.
 
+### Perfil
+
+Em **Ajustes → Perfil e conexão** você escolhe uma foto sua, a cor do cartão, uma frase e o jogo favorito. Os amigos veem na aba **Amigos**; sem foto, aparece a primeira letra do nome.
+
+O perfil vai **só direto** de um PC ao outro, nunca pelo servidor. Por isso os dois precisam estar com o app aberto ao mesmo tempo para ele chegar. Depois fica guardado no PC do amigo. Se a sua rede não deixar a ligação direta, o amigo vê só a letra.
+
 ### Arquivos
 
 Mods da Thunderstore cada PC baixa da Thunderstore. Marcando **Confio nos arquivos**, os mods de fora dela também vêm, do PC do amigo, com o app dele aberto:
@@ -73,6 +79,16 @@ Para gerar o instalador (precisa do [NSIS](https://nsis.sourceforge.io)):
 ```powershell
 powershell -ExecutionPolicy Bypass -File installer\gerar.ps1
 ```
+
+### Lançar uma versão
+
+O app avisa da versão nova e instala pelo botão **Atualizar**. Para isso ele baixa `versao.json` e `AsterLink-instalar.exe` do último lançamento, e só aceita o que foi assinado com a chave do projeto.
+
+1. Suba o número da versão em `Cargo.toml`, `src-tauri/tauri.conf.json` e `installer/asterlink.nsi`.
+2. Rode `installer/gerar.ps1`. Com a chave em `%USERPROFILE%\.asterlink-assinatura\chave.b64`, ele grava também `dist/versao.json`.
+3. Anexe os dois ao lançamento.
+
+Quem faz uma cópia do projeto precisa da própria chave (`cargo run -p modlink-core --example assinar -- nova <arquivo>`) e de trocar a chave pública e o endereço em `crates/core/src/update.rs`.
 
 O servidor de amigos está em [server](server/README.md).
 

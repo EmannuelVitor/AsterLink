@@ -2,6 +2,7 @@
 //! versão de um modpack é o servidor; nomes e conteúdos vão cifrados.
 
 use crate::direct::{Endpoint, GIVE_UP};
+use crate::card::Card;
 use crate::link::{pair_code, sha256, Identity};
 use crate::manager::{self, InstallEnv};
 use crate::pack::{Pack, MAX_PACK_BYTES};
@@ -27,6 +28,14 @@ pub use modlink_proto::MAX_FRIENDS;
 /// Maior arquivo que um amigo manda ao outro.
 const MAX_FILE: u64 = 200 * 1024 * 1024;
 const MAX_PROBE: u64 = 16 * 1024 * 1024;
+/// Maior perfil (foto e textos) que se aceita de um amigo.
+const MAX_CARD: u64 = 200 * 1024;
+/// Onde ficam o nosso perfil e os dos amigos.
+const MY_CARD: &str = "card.json";
+const CARDS: &str = "cards";
+/// Depois de uma falha, quanto esperar para pedir o perfil de novo (dobra até o teto).
+const CARD_RETRY: Duration = Duration::from_secs(30);
+const CARD_RETRY_MAX: Duration = Duration::from_secs(10 * 60);
 /// Quantos pedidos de amigos são atendidos ao mesmo tempo.
 const MAX_SERVING: usize = 4;
 /// Passagem pelo servidor: pedaços cifrados, confirmados de tempos em tempos.
@@ -47,6 +56,25 @@ struct Pending {
     revision: String,
     owner_online: bool,
     at: Instant,
+}
+
+/// Como está o pedido do perfil de um amigo desde que ele apareceu.
+struct CardTry {
+    done: bool,
+    failures: u32,
+    at: Instant,
+}
+
+impl CardTry {
+    fn waiting(&self) -> bool {
+        let wait = match self.failures {
+            0 => Duration::ZERO,
+            n => CARD_RETRY
+                .saturating_mul(1 << (n - 1).min(8))
+                .min(CARD_RETRY_MAX),
+        };
+        self.done || self.at.elapsed() < wait
+    }
 }
 
 /// O que chega para um pedido nosso.
@@ -84,6 +112,8 @@ pub struct FriendView {
     pub online: bool,
     /// Os 6 dígitos que os dois veem.
     pub code: String,
+    /// Foto, cor, frase e jogo favorito, como chegaram da última vez.
+    pub card: Card,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -156,6 +186,8 @@ struct Inner {
     visible: AtomicBool,
     /// Perfis com arquivo faltando, por "jogo/perfil".
     pending: Mutex<HashMap<String, Pending>>,
+    /// Perfis dos amigos já pedidos.
+    cards: Mutex<HashMap<String, CardTry>>,
     serving: AtomicUsize,
     on_change: Box<dyn Fn() + Send + Sync>,
 }
@@ -195,6 +227,7 @@ impl Node {
             no_path: Mutex::default(),
             visible: AtomicBool::new(true),
             pending: Mutex::default(),
+            cards: Mutex::default(),
             serving: AtomicUsize::new(0),
             on_change: Box::new(on_change),
         });
@@ -269,6 +302,7 @@ impl Node {
             code: pair_code(self.id(), &id),
             name: code,
             online: false,
+            card: Card::default(),
             id,
         })
     }
@@ -296,6 +330,7 @@ impl Node {
             id: id.to_string(),
             name,
             online,
+            card: self.friend_card(id),
         };
         if self.status() == Status::Online {
             let current = self.inner.client().view();
@@ -338,9 +373,99 @@ impl Node {
                 code: pair_code(self.id(), id),
                 name: code_of(id).unwrap_or_default(),
                 online: false,
+                card: Card::default(),
                 id: id.clone(),
             })
             .collect()
+    }
+}
+
+impl Node {
+    pub fn my_card(&self) -> Card {
+        self.inner.my_card()
+    }
+
+    /// Salva o nosso perfil e avisa os amigos que estão online.
+    pub fn set_card(&self, card: Card) -> Result<()> {
+        let inner = &self.inner;
+        card.clean().save(&inner.data.join(MY_CARD))?;
+        if !inner.direct || !inner.visible.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        for friend in inner.client().view().friends.iter().filter(|f| f.online) {
+            if let Ok(body) = inner.seal_body(&friend.id, &Body::Changed {}) {
+                inner.client().notify(ClientMsg::Signal {
+                    to: friend.id.clone(),
+                    body,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// O último perfil que chegou desse amigo.
+    pub fn friend_card(&self, id: &str) -> Card {
+        self.inner
+            .card_file(id)
+            .map(|file| Card::load(&file))
+            .unwrap_or_default()
+    }
+
+    /// Pede os perfis que faltam aos amigos online, direto de PC a PC. Espera
+    /// cada resposta: chamar fora da linha da tela.
+    pub fn fetch_cards(&self) {
+        let inner = &self.inner;
+        if !inner.direct || self.status() != Status::Online {
+            return;
+        }
+        let mut changed = false;
+        for friend in inner.client().view().friends.into_iter().filter(|f| f.online) {
+            {
+                let mut tries = inner.cards.lock().unwrap();
+                let failures = match tries.get(&friend.id) {
+                    Some(t) if t.waiting() => continue,
+                    Some(t) => t.failures,
+                    None => 0,
+                };
+                let attempt = CardTry {
+                    done: false,
+                    failures,
+                    at: Instant::now(),
+                };
+                tries.insert(friend.id.clone(), attempt);
+            }
+            let result = self.fetch_card(&friend.id);
+            changed |= matches!(result, Ok(true));
+            // Se o amigo avisou de uma mudança no meio, a entrada sumiu: pede de novo.
+            if let Some(attempt) = inner.cards.lock().unwrap().get_mut(&friend.id) {
+                attempt.done = result.is_ok();
+                attempt.failures += u32::from(result.is_err());
+                attempt.at = Instant::now();
+            }
+        }
+        if changed {
+            (inner.on_change)();
+        }
+    }
+
+    /// Devolve se o que está guardado mudou.
+    fn fetch_card(&self, friend: &str) -> Result<bool> {
+        let file = self.inner.card_file(friend)?;
+        let have = fs::read(&file)
+            .map(|bytes| sha256(&bytes))
+            .unwrap_or_default();
+        let had_path = !self.inner.no_path.lock().unwrap().contains_key(friend);
+        let data = self.get_direct(friend, Want::Card { have }, MAX_CARD);
+        // O perfil é um extra: se falhar, os arquivos ainda tentam o direto.
+        if data.is_err() && had_path {
+            self.inner.no_path.lock().unwrap().remove(friend);
+        }
+        let (data, _) = data?;
+        if data.is_empty() {
+            return Ok(false);
+        }
+        serde_json::from_slice::<Card>(&data)?.clean().save(&file)?;
+        Ok(true)
     }
 }
 
@@ -818,6 +943,30 @@ impl Inner {
         Ok(pair_key(&self.secret, friend)?)
     }
 
+    fn my_card(&self) -> Card {
+        Card::load(&self.data.join(MY_CARD))
+    }
+
+    fn card_file(&self, friend: &str) -> Result<PathBuf> {
+        // O id vira nome de arquivo: só o formato certo passa.
+        key_from_hex(friend)?;
+        Ok(self.data.join(CARDS).join(format!("{friend}.json")))
+    }
+
+    /// Esquece o perfil de quem não é mais amigo.
+    fn drop_cards(&self, friends: &[String]) {
+        let Ok(files) = fs::read_dir(self.data.join(CARDS)) else {
+            return;
+        };
+        for file in files.flatten() {
+            let name = file.file_name().to_string_lossy().into_owned();
+            let id = name.split('.').next().unwrap_or_default();
+            if !friends.iter().any(|f| f == id) {
+                let _ = fs::remove_file(file.path());
+            }
+        }
+    }
+
     fn sealed_name(&self, friend: &str) -> Result<String> {
         let name = self.name.lock().unwrap().clone();
         let context = context("name", &self.identity.id, friend);
@@ -871,6 +1020,9 @@ impl Inner {
             Body::Relay { transfer, want } => self.serve(from, transfer, move |inner, friend| {
                 inner.relay(friend, transfer, &want)
             }),
+            Body::Changed {} => {
+                self.cards.lock().unwrap().remove(&from);
+            }
             Body::Answer { transfer, .. } | Body::Refuse { transfer, .. } => {
                 self.deliver(&from, transfer, Incoming::Signal(body));
             }
@@ -1050,6 +1202,13 @@ impl Inner {
     /// servidor, só o que não está na Thunderstore.
     fn wanted(&self, want: &Want, relay: bool) -> Result<Vec<u8>> {
         match want {
+            Want::Card { have } => {
+                if relay {
+                    bail!("o perfil só vai direto de um PC ao outro");
+                }
+                let card = serde_json::to_vec(&self.my_card())?;
+                Ok(if sha256(&card) == *have { Vec::new() } else { card })
+            }
             Want::Probe { size } => {
                 let max = if relay { MAX_RELAY_PROBE } else { MAX_PROBE };
                 Ok(vec![0; (*size).min(max) as usize])
@@ -1120,10 +1279,15 @@ impl Inner {
         }
         match event {
             Event::View => {
-                let known: Vec<Known> = self
-                    .client()
-                    .view()
-                    .friends
+                let friends = self.client().view().friends;
+                // Quem saiu é pedido de novo quando voltar.
+                self.cards
+                    .lock()
+                    .unwrap()
+                    .retain(|id, _| friends.iter().any(|f| f.id == *id && f.online));
+                let ids: Vec<String> = friends.iter().map(|f| f.id.clone()).collect();
+                self.drop_cards(&ids);
+                let known: Vec<Known> = friends
                     .iter()
                     .map(|f| Known {
                         id: f.id.clone(),
@@ -1155,5 +1319,32 @@ fn clean_name(name: &str) -> String {
         "Sem nome".into()
     } else {
         name
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn perfil_nao_sai_pela_passagem_do_servidor() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = Config {
+            data: tmp.path().into(),
+            name: "a".into(),
+            server: String::new(),
+            stun: Vec::new(),
+            direct: true,
+        };
+        let node = Node::start(config, || {}).unwrap();
+        let want = Want::Card { have: String::new() };
+        assert!(node.inner.wanted(&want, true).is_err());
+        let sent = node.inner.wanted(&want, false).unwrap();
+        assert_eq!(serde_json::from_slice::<Card>(&sent).unwrap(), Card::default());
+        let same = Want::Card { have: sha256(&sent) };
+        assert!(
+            node.inner.wanted(&same, false).unwrap().is_empty(),
+            "quem já tem não recebe de novo"
+        );
     }
 }

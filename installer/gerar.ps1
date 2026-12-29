@@ -42,6 +42,17 @@ if (Test-Path server\convite.txt) {
 }
 Write-Output "Instalador publico: dist\AsterLink-instalar.exe"
 
+# Assina o instalador publico: o app so instala atualizacao com esta assinatura.
+$chave = "$env:USERPROFILE\.asterlink-assinatura\chave.b64"
+Remove-Item dist\versao.json -ErrorAction SilentlyContinue
+if (Test-Path $chave) {
+    cargo run -q --release -p modlink-core --example assinar -- $chave $versao dist\AsterLink-instalar.exe dist\versao.json
+    if ($LASTEXITCODE) { throw "a assinatura falhou" }
+    Write-Output "Assinatura: dist\versao.json"
+} else {
+    Write-Warning "Sem chave de assinatura: dist\versao.json nao foi gerado."
+}
+
 if (Get-Command worker-build -ErrorAction SilentlyContinue) {
     $env:CARGO_ENCODED_RUSTFLAGS = @(
         "--remap-path-prefix=$env:USERPROFILE=~",

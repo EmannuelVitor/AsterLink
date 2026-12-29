@@ -6,15 +6,19 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use modlink_core::catalog::{Catalog, Game};
 use modlink_core::manager::{self, Outcome, Recipe};
+use modlink_core::card::Card;
 use modlink_core::net::{FriendRequest, FriendView, PackInfo, Probe, Status};
 use modlink_core::pack::Pack;
 use modlink_core::profile::{self, InstalledMod, Profile};
 use modlink_core::store::{version_key, Page, Query, Want};
 use modlink_core::sync::{Follow, Report};
-use modlink_core::{code, detect, launch};
+use modlink_core::{code, detect, launch, update};
 use serde::Serialize;
+use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
+use std::process::Command;
 use std::sync::Arc;
-use tauri::State;
+use tauri::{AppHandle, State};
 
 type Reply<T> = Result<T, String>;
 
@@ -41,6 +45,8 @@ fn open_profile(state: &AppState, game: &str, name: &str) -> anyhow::Result<(Arc
 
 #[derive(Serialize)]
 pub struct AppInfo {
+    /// Versão do app, a mesma do instalador.
+    version: String,
     player_name: String,
     visible: bool,
     server_url: String,
@@ -49,9 +55,10 @@ pub struct AppInfo {
 }
 
 #[tauri::command(async)]
-pub fn get_state(state: State<AppState>) -> AppInfo {
+pub fn get_state(app: AppHandle, state: State<AppState>) -> AppInfo {
     let settings = state.settings.lock().unwrap().clone();
     AppInfo {
+        version: app.package_info().version.to_string(),
         player_name: settings.player_name,
         visible: settings.visible,
         server_url: settings.server_url,
@@ -478,6 +485,23 @@ pub fn network(state: State<AppState>) -> Reply<NetworkView> {
     })
 }
 
+/// O nosso perfil, como os amigos veem.
+#[tauri::command(async)]
+pub fn my_card(state: State<AppState>) -> Reply<Card> {
+    Ok(state.network().map_err(text)?.my_card())
+}
+
+/// Salva o perfil e devolve como ficou.
+#[tauri::command(async)]
+pub fn save_card(state: State<AppState>, card: Card) -> Reply<Card> {
+    if !card.photo.is_empty() && card.clone().clean().photo.is_empty() {
+        return Err("não deu para usar essa foto".into());
+    }
+    let node = state.network().map_err(text)?;
+    node.set_card(card).map_err(text)?;
+    Ok(node.my_card())
+}
+
 /// O código curto para mandar a um amigo.
 #[tauri::command(async)]
 pub fn my_code(state: State<AppState>) -> Reply<String> {
@@ -720,6 +744,56 @@ pub fn sync_profile(
         Err(error) => errors.insert(key, error.clone()),
     };
     result
+}
+
+#[derive(Serialize)]
+pub struct UpdateView {
+    version: String,
+    /// Só quem veio do instalador troca os próprios arquivos.
+    installable: bool,
+}
+
+fn update_base() -> String {
+    std::env::var("MODLINK_UPDATE_URL").unwrap_or_else(|_| update::RELEASES.into())
+}
+
+fn install_dir() -> Option<PathBuf> {
+    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    dir.join("desinstalar.exe").is_file().then_some(dir)
+}
+
+#[tauri::command(async)]
+pub fn check_update(app: AppHandle, state: State<AppState>) -> Reply<Option<UpdateView>> {
+    let current = app.package_info().version.to_string();
+    let found = update::find(&update_base(), &current).map_err(text)?;
+    *state.update.lock().unwrap() = found.clone();
+    Ok(found.map(|u| UpdateView {
+        version: u.version,
+        installable: install_dir().is_some(),
+    }))
+}
+
+/// Baixa o instalador assinado, fecha o app e deixa o instalador trocar tudo.
+#[tauri::command(async)]
+pub fn install_update(app: AppHandle, state: State<AppState>) -> Reply<()> {
+    let run = || -> anyhow::Result<()> {
+        let found = state.update.lock().unwrap().clone();
+        let found = found.ok_or_else(|| anyhow!("nenhuma atualização encontrada"))?;
+        let dir = install_dir().ok_or_else(|| anyhow!("este app não veio do instalador"))?;
+        let bytes = update::installer(&update_base(), &found)?;
+        let file = std::env::temp_dir().join(format!("AsterLink-atualizar-{}.exe", found.version));
+        std::fs::write(&file, bytes)?;
+        // Ninguém pode estar gravando um perfil quando o app fechar.
+        let _lock = state.writing.lock().unwrap();
+        // O /D do instalador vai por último e sem aspas.
+        Command::new(&file)
+            .args(["/S", "/ATUALIZAR"])
+            .raw_arg(format!("/D={}", dir.display()))
+            .spawn()?;
+        app.exit(0);
+        Ok(())
+    };
+    run().map_err(text)
 }
 
 #[tauri::command(async)]

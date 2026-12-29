@@ -757,6 +757,8 @@ body:is([data-view=friends],[data-view=settings]) #hints{background:var(--base);
 .binding div{display:flex;gap:.35rem;flex-wrap:wrap}
 .binding.cap{color:var(--tone);font-size:.92rem;min-height:2.8rem}
 .about img{width:4rem;margin:1rem 0}
+#update{border:0;border-radius:.6rem;padding:.45rem .85rem;background:var(--accent);color:var(--base);font-weight:700;cursor:pointer}
+#update[hidden]{display:none}
 .about h3{font-size:1.32rem;letter-spacing:.11em;margin-bottom:.4rem}
 .about p{margin-bottom:1rem}
 @media(prefers-reduced-motion:no-preference){
@@ -853,3 +855,24 @@ body:is([data-view=friends],[data-view=settings]) #hints{background:var(--base);
 .toast{overflow-wrap:anywhere}
 @media(max-width:580px){#toasts{bottom:.85rem}}
 
+
+/* Perfil: foto própria ou a primeira letra do nome. */
+.portrait{background:var(--card,#ffb8c9);box-shadow:0 0 0 2px var(--card,#ffb8c9)}
+.portrait img{display:block;width:100%;height:100%;object-fit:cover}
+.portrait .initial{color:#281c3d;font-weight:700;font-size:1.45rem;line-height:1}
+.person .person-about{color:var(--tone);overflow-wrap:anywhere}
+.ticket-me{display:flex;align-items:center;gap:.8rem;min-width:0}
+.ticket-me .portrait{box-shadow:0 0 0 2px #281c3d55}
+.ticket-me{max-width:55%}
+.ticket-who{display:grid;min-width:0}
+.ticket-who strong{max-width:none}
+.ticket-who span{font-size:.8rem;font-weight:550;line-height:1.25;white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.photo-field{display:flex;align-items:center;gap:1.3rem;margin:0 0 1.7rem}
+.photo-preview .portrait{width:5.6rem;height:5.6rem}
+.photo-preview .initial{font-size:2.3rem}
+.photo-tools{display:grid;gap:.6rem;min-width:0}
+.photo-tools small{color:var(--tone);font-size:.95rem}
+.photo-buttons{display:flex;flex-wrap:wrap;gap:.6rem}
+.swatches{display:flex;flex-wrap:wrap;gap:.7rem}
+.swatch{width:2.3rem;height:2.3rem;border-radius:50%;border:2px solid #4a5876;background:#12192c;color:var(--tone);font-weight:700;cursor:pointer}
+.swatch[aria-pressed=true]{border-color:#fff;box-shadow:0 0 0 2px var(--accent)}

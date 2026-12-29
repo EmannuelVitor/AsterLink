@@ -1,5 +1,6 @@
 //! Lógica do AsterLink, independente da interface.
 
+pub mod card;
 pub mod catalog;
 pub mod code;
 pub mod detect;
@@ -18,3 +19,4 @@ pub mod store;
 pub mod stun;
 pub mod sync;
 pub mod udp;
+pub mod update;

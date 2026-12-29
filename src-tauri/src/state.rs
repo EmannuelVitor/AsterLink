@@ -7,6 +7,7 @@ use modlink_core::http::{Fetch, Http};
 use modlink_core::manager::InstallEnv;
 use modlink_core::net::{Config, Node};
 use modlink_core::store::Index;
+use modlink_core::update::Update;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -74,6 +75,8 @@ pub struct AppState {
     pub network: Result<Node, String>,
     /// Último erro de sincronização de cada perfil ("jogo/perfil").
     pub sync_errors: Mutex<HashMap<String, String>>,
+    /// Versão nova já conferida, esperando o clique.
+    pub update: Mutex<Option<Update>>,
     /// Só uma alteração de perfil por vez.
     pub writing: Mutex<()>,
 }
@@ -135,6 +138,7 @@ impl AppState {
             indexes: Mutex::new(HashMap::new()),
             network,
             sync_errors: Mutex::new(HashMap::new()),
+            update: Mutex::new(None),
             writing: Mutex::new(()),
         };
         state.save_settings()?;

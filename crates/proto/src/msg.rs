@@ -117,6 +117,8 @@ pub struct Wrap {
 pub enum Want {
     /// Um mod que só o dono tem, de um modpack compartilhado.
     File { slot: String, full_name: String },
+    /// O perfil do amigo. `have` é o resumo do que já está guardado aqui.
+    Card { have: String },
     /// Dados à toa, para medir a ligação.
     Probe { size: u64 },
 }
@@ -139,4 +141,6 @@ pub enum Body {
     /// Pedido pela passagem do servidor, quando o direto falha.
     Relay { transfer: u32, want: Want },
     Refuse { transfer: u32, reason: String },
+    /// Mudei o meu perfil; peça de novo.
+    Changed {},
 }

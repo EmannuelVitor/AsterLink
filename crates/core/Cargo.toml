@@ -15,6 +15,7 @@ serde_yaml = "0.9"
 sha2 = "0.10"
 snow = "0.10"
 kcp = "0.6"
+ring = "0.17"
 modlink-proto = { path = "../proto" }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
