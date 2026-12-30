@@ -8,6 +8,7 @@ use modlink_core::chat::{Content, Gif};
 use modlink_core::http::Fetch;
 use modlink_core::manager::{self, InstallEnv};
 use modlink_core::net::{Config, Node, PackInfo, Status, MAX_FRIENDS};
+use modlink_core::pack;
 use modlink_core::party::{Invite, Step};
 use modlink_core::profile::Profile;
 use modlink_core::store::{Index, Want};
@@ -605,13 +606,16 @@ fn grande_demais_avisa_e_nao_publica() {
     assert!(amigo.packs(&dono).is_empty());
 }
 
+/// Sem cópia tirada com o jogo fechado, não há o que mandar: avisa.
 #[test]
-fn jogo_aberto_adia_a_publicacao() {
+fn com_o_jogo_aberto_e_sem_versao_estavel_avisa() {
     let server = TestServer::start(0).unwrap();
     let tmp = tempfile::tempdir().unwrap();
     let (dono, amigo) = owner_and_friend(&server, tmp.path());
     dono.node.set_shared("REPO", "Turma", true).unwrap();
-    assert_eq!(dono.node.publish_changed(&|game| game == "REPO"), []);
+    let errors = dono.node.publish_changed(&|game| game == "REPO");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].1.contains("fechar o jogo"), "{errors:?}");
     std::thread::sleep(Duration::from_millis(200));
     assert!(amigo.packs(&dono).is_empty());
     dono.publish("Turma");
@@ -1217,4 +1221,59 @@ fn desfazer_a_amizade_apaga_a_conversa_deste_pc() {
     ana.node.unfriend(beto.node.id()).unwrap();
     assert!(ana.node.conversation(beto.node.id()).is_empty());
     assert!(ana.node.send_message(beto.node.id(), words("volta")).is_err());
+}
+
+/* ---------- compartilhar com o jogo aberto ---------- */
+
+fn game_config(pc: &Pc, profile: &str) -> PathBuf {
+    let path = pc.open(profile).dir.join("BepInEx/config/jogo.cfg");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    path
+}
+
+fn read_config(pc: &Pc, profile: &str) -> String {
+    fs::read_to_string(game_config(pc, profile)).unwrap()
+}
+
+#[test]
+fn com_o_jogo_aberto_vai_a_ultima_versao_estavel() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo) = owner_and_friend(&server, tmp.path());
+    let config = game_config(&dono, "Turma");
+    fs::write(&config, "vida = 100").unwrap();
+    // O que o botão Jogar faz antes de abrir o jogo.
+    pack::remember("REPO", &dono.open("Turma")).unwrap();
+    // Com o jogo aberto, a configuração está pela metade.
+    fs::write(&config, "vida = ").unwrap();
+    dono.node.set_shared("REPO", "Turma", true).unwrap();
+    assert_eq!(dono.node.publish_changed(&|_| true), []);
+
+    let name = amigo.follow(&dono, false);
+    amigo.sync(&name).unwrap().unwrap();
+    assert_eq!(read_config(&amigo, &name), "vida = 100");
+    assert_eq!(amigo.dll(&name, "A-Um").unwrap(), "A-Um 1.0.0");
+
+    // Jogo fechado: agora vai a nova.
+    fs::write(&config, "vida = 500").unwrap();
+    dono.publish("Turma");
+    amigo.pull(&name);
+    assert_eq!(read_config(&amigo, &name), "vida = 500");
+}
+
+#[test]
+fn abrir_o_jogo_nao_troca_o_que_ja_foi_publicado() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo) = owner_and_friend(&server, tmp.path());
+    let config = game_config(&dono, "Turma");
+    fs::write(&config, "vida = 100").unwrap();
+    dono.publish("Turma");
+    wait_until("o modpack aparecer", || !amigo.packs(&dono).is_empty());
+    let before = amigo.packs(&dono).remove(0).revision;
+
+    fs::write(&config, "vida = ").unwrap();
+    assert_eq!(dono.node.publish_changed(&|_| true), []);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(amigo.packs(&dono).remove(0).revision, before);
 }

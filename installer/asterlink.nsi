@@ -5,7 +5,7 @@ Unicode true
 !include "MUI2.nsh"
 
 !ifndef VERSAO
-  !define VERSAO "0.3.0"
+  !define VERSAO "0.3.1"
 !endif
 !define REG "Software\Microsoft\Windows\CurrentVersion\Uninstall\AsterLink"
 

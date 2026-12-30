@@ -8,10 +8,13 @@ use anyhow::{bail, Result};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
+use std::fs;
 
 const MAX_MODS: usize = 2000;
 pub const MAX_PACK_BYTES: u64 = 8 * 1024 * 1024;
 pub const MAX_CONFIG_BYTES: usize = 4 * 1024 * 1024;
+/// A última versão estável, guardada dentro do perfil.
+pub(crate) const STABLE: &str = "stable.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PackMod {
@@ -50,6 +53,12 @@ pub struct Pack {
     pub mods: Vec<PackMod>,
     #[serde(default)]
     pub configs: Vec<PackFile>,
+}
+
+/// Guarda como o perfil está agora, com o jogo fechado. Com o jogo aberto ele
+/// pode estar regravando as configurações: aí quem vai para os amigos é esta.
+pub fn remember(game_id: &str, profile: &Profile) -> Result<()> {
+    Pack::from_profile(game_id, profile)?.keep(profile)
 }
 
 /// Só arquivos de texto de configuração do BepInEx podem vir de outra pessoa.
@@ -101,6 +110,25 @@ impl Pack {
             mods,
             configs,
         })
+    }
+
+    pub(crate) fn keep(&self, profile: &Profile) -> Result<()> {
+        let file = profile.dir.join(STABLE);
+        let bytes = serde_json::to_vec(self)?;
+        if fs::read(&file).is_ok_and(|old| old == bytes) {
+            return Ok(());
+        }
+        let temporary = file.with_extension("tmp");
+        fs::write(&temporary, bytes)?;
+        fs::rename(temporary, file)?;
+        Ok(())
+    }
+
+    pub(crate) fn stable(profile: &Profile) -> Option<Pack> {
+        let bytes = fs::read(profile.dir.join(STABLE)).ok()?;
+        let mut pack: Pack = serde_json::from_slice(&bytes).ok()?;
+        pack.profile = profile.name.clone();
+        Some(pack)
     }
 
     /// Muda sempre que algo que o amigo precisa copiar muda.

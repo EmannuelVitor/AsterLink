@@ -107,6 +107,11 @@ impl Profile {
             if Follow::load(&copy).is_some() {
                 Follow::stop(&copy)?;
             }
+            // A versão estável é do original.
+            let stable = copy.dir.join(crate::pack::STABLE);
+            if stable.exists() {
+                fs::remove_file(stable)?;
+            }
             Ok(())
         });
         if let Err(error) = done {

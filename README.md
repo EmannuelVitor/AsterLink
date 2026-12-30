@@ -31,6 +31,8 @@ Siga o guia [Crie o seu servidor de amigos (PDF)](docs/guia/ASTERLINK-servidor-p
 4. Quem tem o modpack liga **Perfil → Compartilhar com amigos**.
 5. Os outros abrem **Modpacks dos amigos** e clicam em **Seguir**.
 
+Quem compartilha com o jogo aberto envia a última versão estável: a cópia guardada com o jogo fechado, inclusive ao clicar em **Jogar**. O que mudar durante a partida vai quando o jogo fechar.
+
 O perfil seguido atualiza sozinho quando o do amigo muda. Em **Meus mods** dá para desligar **Sincronizar automaticamente** ou usar **Copiar para um perfil meu**, que cria uma versão sua, livre para mexer.
 
 O perfil seguido fica igual ao do dono: mods, versões, ligado ou desligado e configurações. Ele confere a cada 15 segundos e antes de jogar. Para mexer nele, use **Parar de seguir**. Com o jogo aberto, a atualização espera.

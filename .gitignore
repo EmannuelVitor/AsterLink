@@ -7,3 +7,4 @@ target/
 server/publico/*.exe
 server/convite.txt
 server/.dev.vars
+.wrangler/

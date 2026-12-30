@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AsterLink — gerenciador de mods</title>
+  <meta name="description" content="Gerenciador de mods para jogos da Steam, com modpack compartilhado entre amigos. Para Windows.">
+  <link rel="icon" href="asterlink.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="estilo.css">
+</head>
+<body>
+  <header class="topo">
+    <a class="marca" href="#"><img src="asterlink.svg" alt="" width="34" height="30">ASTERLINK</a>
+    <nav>
+      <a href="#instalar">Instalar</a>
+      <a href="#amigos">Jogar com amigos</a>
+      <a href="https://github.com/EmannuelVitor/AsterLink">GitHub</a>
+    </nav>
+  </header>
+
+  <main>
+    <section class="capa">
+      <img class="planeta" src="saturno.svg" alt="">
+      <h1>Gerenciador de mods para jogar com os amigos</h1>
+      <p class="sub">Instala mods da Thunderstore nos seus jogos da Steam. Se um amigo compartilhar o perfil dele, o seu fica igual.</p>
+      <a class="baixar" href="https://github.com/EmannuelVitor/AsterLink/releases/latest/download/AsterLink-instalar.exe">Baixar para Windows</a>
+      <p class="miudo">Grátis e de código aberto. Windows 10 ou 11.</p>
+    </section>
+
+    <figure class="tela">
+      <img src="amigos.png" alt="Tela Amigos do AsterLink, com um amigo online e o código de amigo." width="1920" height="1009">
+    </figure>
+
+    <section>
+      <h2>O que dá pra fazer</h2>
+      <ul class="lista">
+        <li>Instalar mods e abrir o jogo por ele. Os jogos da Steam já aparecem na lista.</li>
+        <li>Seguir o modpack de um amigo. Mods e configurações atualizam sozinhos, mesmo com o PC dele desligado.</li>
+        <li>Montar uma party. O app baixa o modpack para quem aceitar e abre o jogo. Entrar direto na sala ainda está em teste.</li>
+        <li>Conversar por chat.</li>
+      </ul>
+    </section>
+
+    <section class="conversa">
+      <div>
+        <h2>Chat</h2>
+        <p>O histórico fica só no seu PC. Se o amigo estiver offline, a mensagem espera no servidor por até 3 dias.</p>
+        <p>Para ter GIFs, quem criou o servidor precisa colocar uma chave do Klipy.</p>
+      </div>
+      <img src="chat.png" alt="Conversa entre dois amigos no AsterLink." width="587" height="647">
+    </section>
+
+    <section id="instalar">
+      <h2>Instalar</h2>
+      <p>Baixe e abra o instalador. Como ele não tem assinatura digital, o Windows pode avisar que o programa é desconhecido. Nesse caso, clique em <b>Mais informações</b> e em <b>Executar assim mesmo</b>.</p>
+      <p>Para usar sozinho é só isso.</p>
+    </section>
+
+    <section id="amigos">
+      <h2>Jogar com amigos</h2>
+      <p>Alguém já te mandou um link de instalação? Use aquele, que vem configurado.</p>
+      <p>Se não, uma pessoa da turma precisa criar o servidor de vocês na Cloudflare. É de graça, e o <a href="https://github.com/EmannuelVitor/AsterLink/releases/latest/download/ASTERLINK-servidor-proprio.pdf">guia em PDF</a> mostra como. Depois é só trocar os códigos de amigo.</p>
+    </section>
+  </main>
+
+  <footer>
+    <p><a href="https://github.com/EmannuelVitor/AsterLink/releases">Versões anteriores</a> · <a href="https://github.com/EmannuelVitor/AsterLink">Código no GitHub</a></p>
+    <p>Projeto independente, sem ligação com r2modman, Thunderstore, Valve, Cloudflare ou Klipy.</p>
+  </footer>
+</body>
+</html>

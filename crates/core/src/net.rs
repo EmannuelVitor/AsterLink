@@ -527,8 +527,8 @@ impl Node {
     }
 
     /// Manda ao servidor o que mudou desde a última vez. `busy` diz se o jogo
-    /// está aberto (ele pode estar gravando as configurações). Devolve
-    /// `(perfil, erro)` do que falhou.
+    /// está aberto: ele pode estar gravando as configurações, então vai a
+    /// última versão estável. Devolve `(perfil, erro)` do que falhou.
     pub fn publish_changed(&self, busy: &dyn Fn(&str) -> bool) -> Vec<(String, String)> {
         let _one = self.inner.publishing.lock().unwrap();
         let mut errors = Vec::new();
@@ -546,22 +546,31 @@ impl Node {
         }
         let shared = self.inner.book.lock().unwrap().shared.clone();
         for entry in shared {
-            if busy(&entry.game_id) {
-                continue;
-            }
-            if let Err(error) = self.publish(&entry) {
+            if let Err(error) = self.publish(&entry, busy(&entry.game_id)) {
                 errors.push((entry.profile, format!("{error:#}")));
             }
         }
         errors
     }
 
-    fn publish(&self, entry: &Shared) -> Result<()> {
+    fn publish(&self, entry: &Shared, playing: bool) -> Result<()> {
         let Ok(profile) = Profile::open(&self.inner.data, &entry.game_id, &entry.profile) else {
             // O perfil foi apagado.
             return self.set_shared(&entry.game_id, &entry.profile, false);
         };
-        let pack = Pack::from_profile(&entry.game_id, &profile)?;
+        let pack = if playing {
+            match Pack::stable(&profile) {
+                Some(pack) => pack,
+                // Já há uma versão no servidor: ela continua valendo.
+                None if entry.generation > 0 => return Ok(()),
+                None => bail!("o modpack vai ser enviado quando você fechar o jogo"),
+            }
+        } else {
+            let pack = Pack::from_profile(&entry.game_id, &profile)?;
+            // Não guardar só atrapalha quem abrir o jogo depois.
+            let _ = pack.keep(&profile);
+            pack
+        };
         let plain = serde_json::to_vec(&pack)?;
         if plain.len() as u64 > MAX_PACK_BYTES {
             bail!("modpack grande demais (máximo de 8 MB)");

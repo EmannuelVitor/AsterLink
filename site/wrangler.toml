@@ -1,0 +1,8 @@
+# Site de download: só arquivos, sem código e sem acesso ao servidor de amigos.
+# Publicar, dentro desta pasta: npx wrangler deploy
+name = "asterlink-app"
+compatibility_date = "2026-01-01"
+preview_urls = false
+
+[assets]
+directory = "public"

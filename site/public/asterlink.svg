@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 112 100">
+<defs><linearGradient id="silk" x2=".9" y2="1">
+<stop stop-color="#fff4ec"/><stop offset=".42" stop-color="#ffa7c5"/><stop offset="1" stop-color="#bdaeff"/></linearGradient></defs>
+<path fill="url(#silk)" d="M6 91 49 9Q55 -2 62 9L106 91H86L55.8 32 26 91Z"/>
+<path fill="#fff5f9" d="M56 48Q57 73 82 74Q57 75 56 100Q55 75 30 74Q55 73 56 48"/>
+<path fill="none" stroke="#ffcbdf" stroke-width="3" d="M32 59Q-16 97 35 81M75 66Q128 30 83 40"/>
+</svg>

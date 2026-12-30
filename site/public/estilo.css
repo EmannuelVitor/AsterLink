@@ -1,0 +1,59 @@
+/* As cores são as do app. */
+:root {
+  --bg: #080d20;
+  --solid: #151b35;
+  --line: #2e3a62;
+  --muted: #adb7db;
+  --text: #f9f3ff;
+  --accent: #ffa7c5;
+  --lilac: #c5b4fa;
+  --focus: #88e3ff;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 1rem/1.6 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  overflow-x: hidden;
+}
+a { color: var(--lilac); }
+a:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+img { display: block; max-width: 100%; height: auto; }
+
+.topo, main, footer { width: min(68rem, 100% - 2.5rem); margin-inline: auto; }
+.topo { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; justify-content: space-between; padding-block: 1.25rem; border-bottom: 1px solid var(--line); }
+.marca { display: flex; gap: .7rem; align-items: center; color: var(--text); font-weight: 700; letter-spacing: .12em; text-decoration: none; }
+nav { display: flex; gap: 1.4rem; }
+nav a { color: var(--muted); text-decoration: none; }
+nav a:hover { color: var(--text); }
+
+h1, h2 { font-family: Georgia, serif; font-weight: 400; line-height: 1.12; letter-spacing: -.02em; }
+h1 { max-width: 16em; font-size: clamp(2rem, 5vw, 3.4rem); margin-block: 0 1.2rem; }
+h2 { font-size: clamp(1.7rem, 3.5vw, 2.4rem); margin-bottom: 1.5rem; }
+h3 { font-size: 1.08rem; margin-bottom: .35rem; }
+section { padding-block: 2.5rem; }
+section p, .lista { max-width: 38rem; color: var(--muted); }
+section p + p { margin-top: .8rem; }
+section b { color: var(--text); }
+.lista { padding-left: 1.2rem; }
+.lista li + li { margin-top: .6rem; }
+
+.capa { position: relative; padding-block: 5rem 3rem; }
+.capa > :not(.planeta) { position: relative; }
+.planeta { position: absolute; right: 0; top: 1rem; width: min(30rem, 55%); opacity: .55; mix-blend-mode: screen; -webkit-mask-image: radial-gradient(closest-side, #000 55%, #0000); mask-image: radial-gradient(closest-side, #000 55%, #0000); pointer-events: none; }
+.sub { max-width: 38rem; color: var(--muted); font-size: 1.13rem; margin-bottom: 2rem; }
+.baixar { display: inline-block; background: var(--accent); color: #2a1024; font-weight: 700; text-decoration: none; padding: .95rem 1.8rem; border-radius: .8rem; }
+.baixar:hover { filter: brightness(1.07); }
+.miudo { color: var(--muted); font-size: .9rem; margin-top: .8rem; }
+
+.tela img { border: 1px solid var(--line); border-radius: 1rem; box-shadow: 0 2rem 5rem #0008; }
+
+.conversa { display: grid; gap: 2.5rem; align-items: center; grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); }
+.conversa img { width: min(26rem, 100%); justify-self: center; border-radius: 1.2rem; box-shadow: 0 2rem 5rem #0008; }
+
+footer { border-top: 1px solid var(--line); padding-block: 2rem 3rem; color: var(--muted); font-size: .88rem; }
+footer p + p { margin-top: .5rem; }
+
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }

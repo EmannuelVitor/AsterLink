@@ -408,6 +408,11 @@ pub fn launch_game(
         .get(game)
         .ok_or_else(|| anyhow!("não achei o jogo; escolha a pasta dele"))?;
     let steam = detect::steam_root().context("não achei a Steam")?;
+    // Antes de o jogo abrir: é o que os amigos recebem enquanto ele roda.
+    if !detect::running(&info.exe_names) {
+        let _lock = state.writing.lock().unwrap();
+        let _ = modlink_core::pack::remember(game, &profile);
+    }
     let mut args = if modded {
         launch::link(&profile.dir, &app.dir, &info.loader)?;
         launch::arguments(&info.loader, &profile.dir, true)
