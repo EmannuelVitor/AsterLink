@@ -5,7 +5,7 @@ Unicode true
 !include "MUI2.nsh"
 
 !ifndef VERSAO
-  !define VERSAO "0.3.1"
+  !define VERSAO "1.0.0"
 !endif
 !define REG "Software\Microsoft\Windows\CurrentVersion\Uninstall\AsterLink"
 
@@ -87,10 +87,20 @@ SectionEnd
 
 ; Perfis e mods em %APPDATA%\AsterLink ficam.
 Section "Uninstall"
-  Delete "$INSTDIR\AsterLink.exe"
+  ; Com o app na bandeja o arquivo fica preso e sobraria na pasta.
+  ${Do}
+    ClearErrors
+    Delete "$INSTDIR\AsterLink.exe"
+    ${IfNot} ${Errors}
+      ${ExitDo}
+    ${EndIf}
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Feche o ASTERLINK antes de continuar: clique com o direito no ícone perto do relógio e escolha Sair." /SD IDCANCEL IDRETRY +2
+    Abort
+  ${Loop}
   Delete "$INSTDIR\servidor.txt"
   Delete "$INSTDIR\desinstalar.exe"
   RMDir "$INSTDIR"
+  DeleteRegKey HKCU "Software\Classes\AppUserModelId\br.asterlink.app"
   Delete "$SMPROGRAMS\ASTERLINK.lnk"
   Delete "$DESKTOP\ASTERLINK.lnk"
   DeleteRegKey HKCU "${REG}"

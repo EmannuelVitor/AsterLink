@@ -12,6 +12,7 @@ pub mod klipy;
 pub mod launch;
 pub mod link;
 pub mod manager;
+pub mod modlog;
 pub mod net;
 pub mod pack;
 pub mod party;

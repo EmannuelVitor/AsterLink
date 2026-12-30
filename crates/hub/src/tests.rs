@@ -423,11 +423,11 @@ fn presenca_some_aos_90s_e_no_invisivel() {
 fn limite_de_amigos() {
     let mut hub = Hub::new();
     let me = hub.login(1);
-    for n in 0..10 {
+    for n in 0..MAX_FRIENDS as u8 {
         let other = hub.login(10 + n);
         hub.friends(&me, &other);
     }
-    let extra = hub.login(50);
+    let extra = hub.login(200);
     error(hub.invite(&me, &extra));
     // Quem está cheio também não entra por um pedido de fora.
     assert_eq!(hub.invite(&extra, &me), Reply::Ok);
@@ -443,11 +443,11 @@ fn limite_de_amigos() {
 fn limites_de_pedidos_modpacks_mensagens_e_tamanho() {
     let mut hub = Hub::new();
     let me = hub.login(1);
-    for n in 0..10 {
+    for n in 0..MAX_PENDING as u8 {
         let other = hub.login(10 + n);
         assert_eq!(hub.invite(&other, &me), Reply::Ok);
     }
-    let late = hub.login(50);
+    let late = hub.login(200);
     error(hub.invite(&late, &me));
 
     for n in 0..10 {
@@ -463,7 +463,7 @@ fn limites_de_pedidos_modpacks_mensagens_e_tamanho() {
     error(hub.send(late.conn, big));
     error(hub.publish(&late, "../etc", 1, &[]));
 
-    let chatty = hub.login(60);
+    let chatty = hub.login(201);
     // Hello e Auth já contaram duas.
     for _ in 0..298 {
         hub.send(chatty.conn, ClientMsg::Alive);

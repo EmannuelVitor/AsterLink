@@ -128,7 +128,7 @@ dependencies = [
 
 [[package]]
 name = "asterlink"
-version = "0.3.1"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -139,11 +139,14 @@ dependencies = [
  "serde_json",
  "tauri",
  "tauri-build",
+ "tauri-plugin-single-instance",
+ "windows",
+ "winreg 0.55.0",
 ]
 
 [[package]]
 name = "asterlink-instalador"
-version = "0.3.1"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "rfd",
@@ -2477,7 +2480,7 @@ dependencies = [
 
 [[package]]
 name = "modlink-core"
-version = "0.3.1"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2504,7 +2507,7 @@ dependencies = [
 
 [[package]]
 name = "modlink-hub"
-version = "0.3.1"
+version = "1.0.0"
 dependencies = [
  "modlink-proto",
  "rustls",
@@ -2515,7 +2518,7 @@ dependencies = [
 
 [[package]]
 name = "modlink-proto"
-version = "0.3.1"
+version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305 0.10.1",
@@ -4150,6 +4153,22 @@ dependencies = [
  "syn 2.0.119",
  "tauri-codegen",
  "tauri-utils",
+]
+
+[[package]]
+name = "tauri-plugin-single-instance"
+version = "2.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "726b6da0dd5bd1344f84f4108a622c07d01923baacb5c803a605189672c5352f"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tauri",
+ "thiserror 2.0.27",
+ "tokio",
+ "tracing",
+ "windows-sys 0.61.2",
+ "zbus",
 ]
 
 [[package]]

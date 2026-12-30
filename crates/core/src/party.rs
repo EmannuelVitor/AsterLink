@@ -7,7 +7,7 @@ use std::fs;
 use std::path::Path;
 use std::time::SystemTime;
 
-pub use modlink_proto::{PartyMember, Step};
+pub use modlink_proto::{ModReport, PartyMember, Step};
 
 /// Maior código de sala que o anfitrião pode escrever.
 pub const MAX_CODE: usize = 32;
@@ -36,6 +36,8 @@ pub struct Member {
     pub id: String,
     pub name: String,
     pub step: Step,
+    /// Só no PC do anfitrião.
+    pub mods: Option<ModReport>,
 }
 
 /// A party em que este PC está, como anfitrião ou convidado.
@@ -59,6 +61,8 @@ pub struct Party {
     pub members: Vec<Member>,
     /// Como este PC está.
     pub step: Step,
+    /// O que o registro dos mods deste PC mostrou.
+    pub mods: Option<ModReport>,
 }
 
 /// O que se sabe agora, no PC de um convidado.
@@ -76,6 +80,10 @@ pub struct Facts {
     pub lobby: Option<u64>,
     /// O pedido de entrada já foi mandado.
     pub joined: bool,
+    /// O registro dos mods ainda não foi conferido.
+    pub mods_pending: bool,
+    /// Algum mod não carregou.
+    pub mods_broken: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -103,7 +111,9 @@ pub fn next(f: &Facts) -> Action {
         };
     }
     match f.lobby {
-        Some(lobby) if f.menu_game && f.at_menu && !f.joined => Action::Join(lobby),
+        Some(lobby) if f.menu_game && f.at_menu && !f.joined && !f.mods_pending && !f.mods_broken => {
+            Action::Join(lobby)
+        }
         _ => Action::Wait,
     }
 }
@@ -195,6 +205,23 @@ mod tests {
         assert_eq!(next(&facts), Action::Join(7));
         facts.joined = true;
         assert_eq!(next(&facts), Action::Wait, "o pedido vai uma vez só");
+    }
+
+    #[test]
+    fn a_entrada_espera_a_conferencia_dos_mods() {
+        let facts = Facts {
+            menu_game: true,
+            running: true,
+            launched: true,
+            at_menu: true,
+            lobby: Some(7),
+            ..waiting()
+        };
+        let checking = Facts { mods_pending: true, ..facts.clone() };
+        assert_eq!(next(&checking), Action::Wait);
+        let broken = Facts { mods_broken: true, ..facts.clone() };
+        assert_eq!(next(&broken), Action::Wait, "com mod quebrado, só pelo botão");
+        assert_eq!(next(&facts), Action::Join(7));
     }
 
     #[test]

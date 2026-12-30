@@ -17,7 +17,7 @@ Controles: setas ou direcional, Enter ou A, Esc ou B, Q/E ou LB/RB para trocar d
 
 ## Amigos e modpack sincronizado
 
-O ASTERLINK não tem servidor compartilhado: cada grupo de amigos cria o seu, de graça. Um servidor seu guarda quem é amigo de quem e a última versão de cada modpack compartilhado, tudo cifrado. Por isso dá para seguir o modpack de um amigo com o PC dele desligado. Até 10 amigos.
+O ASTERLINK não tem servidor compartilhado: cada grupo de amigos cria o seu, de graça. Um servidor seu guarda quem é amigo de quem e a última versão de cada modpack compartilhado, tudo cifrado. Por isso dá para seguir o modpack de um amigo com o PC dele desligado. Até 50 amigos, e até 10 convidados por party.
 
 ### Uma vez: criar o servidor
 
@@ -47,6 +47,14 @@ Para entrar sozinho na sua sala, o app pergunta à Steam instalada onde você es
 - **Outros jogos:** o app abre o jogo apontando para a sala e mostra o botão **Entrar na sala**. Nem todo jogo aceita.
 
 Se nada disso funcionar, o anfitrião escreve o código da sala e ele aparece para todos.
+
+### Mods que não carregam
+
+Com o jogo aberto, o app lê o registro do BepInEx e diz o nome do mod que não carregou ou deu erro. Numa party, o anfitrião também fica sabendo. Se um mod do convidado não carregou, a entrada automática dele para, e o botão **Entrar na sala** continua valendo.
+
+### Avisos e bandeja
+
+Fechar a janela deixa o app na bandeja do Windows, avisando de mensagens, pedidos de amizade e convites. Para sair, clique com o botão direito no ícone e em **Sair**. As duas coisas podem ser desligadas em **Ajustes → Conexão e avisos**.
 
 ### Chat
 

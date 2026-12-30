@@ -72,10 +72,6 @@ impl Node {
         self.inner.history(friend).messages
     }
 
-    pub fn unread(&self, friend: &str) -> u32 {
-        self.inner.history(friend).unread
-    }
-
     pub fn mark_read(&self, friend: &str) -> Result<()> {
         let _one = self.inner.chats.lock().unwrap();
         let file = self.inner.chat_file(friend)?;
@@ -115,7 +111,7 @@ impl Inner {
         Ok(self.data.join(CHATS).join(format!("{friend}.json")))
     }
 
-    fn history(&self, friend: &str) -> History {
+    pub(super) fn history(&self, friend: &str) -> History {
         let _one = self.chats.lock().unwrap();
         self.chat_file(friend)
             .map(|file| History::load(&file))

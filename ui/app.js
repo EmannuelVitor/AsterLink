@@ -134,7 +134,7 @@ function modal(title, body, actions) {
   closeModal?.();
   const previous = document.activeElement;
   const close = () => {
-    for(const n of [main,document.querySelector("#topbar")])n.inert=false;
+    for(const n of [main,document.querySelector("#topbar"),dock()])n.inert=false;
     modalRoot.replaceChildren();
     closeModal = null;
     if (previous?.isConnected) previous.focus({ preventScroll: true });
@@ -148,7 +148,7 @@ function modal(title, body, actions) {
     el("div", { class: "actions" }, actions(close)),
   );
   modalRoot.replaceChildren(el("div", { class: "overlay" }, box));
-  for(const n of [main,document.querySelector("#topbar")])n.inert=true;
+  for(const n of [main,document.querySelector("#topbar"),dock()])n.inert=true;
   closeModal = close;
   box.querySelector("input, select, button")?.focus();
   return close;
@@ -178,7 +178,7 @@ function askText(title, placeholder, label, onText) {
 
 /* ---------- navegação ---------- */
 
-const VIEWS = ["games", "friends", "settings"];
+const VIEWS = ["games", "friends", "settings", "me"];
 
 function show(view) {
   closeModal?.();
@@ -191,12 +191,19 @@ function show(view) {
   }
   main.scrollTop = 0;
   hints(document.body.classList.contains("using-pad"));
-  ({ games: renderGames, game: renderGame, friends: renderFriends, settings: renderSettings })[view]();
+  dockPeek = false;
+  if (app.info) renderDock();
+  ({ games: renderGames, game: renderGame, friends: renderFriends, settings: renderSettings, me: renderMe })[view]();
 }
 
 function goBack() {
-  if(closeModal||app.view!=="games")station.play("back");
+  if(closeModal||chatOpen||app.view!=="games")station.play("back");
   if (closeModal) closeModal();
+  else if (chatOpen && !chatOpen.panel.hidden) {
+    // Primeiro fecha os GIFs; o Voltar seguinte recolhe a conversa.
+    chatOpen.gif.click();
+    chatOpen.input.focus();
+  } else if (chatOpen) collapseChat();
   else if (app.view !== "games") show("games");
 }
 
@@ -253,6 +260,7 @@ function glyph(key) {
   return svg;
 }
 for (const n of document.querySelectorAll('[data-icon]')) n.replaceChildren(glyph(n.dataset.icon));
+glyphs.me=glyphs.user;
 for (const n of document.querySelectorAll('.nav')) n.prepend(glyph(n.dataset.view));
 
 const library = { onlyFav:false, order:'az', limit:24, favorites:new Set(), scene:0 };
@@ -981,8 +989,8 @@ function followBanner(game, profile, follow) {
     ),
     follow.error ? el("p", { class: "notice error" }, follow.error) : null,
     follow.skipped.length ? el("p", { class: "notice" }, `Fora do seu perfil, por não virem da Thunderstore: ${follow.skipped.join(", ")}`) : null,
-    el("div", { class: "row", style: "margin-top:.9rem" }, el("label", { class: "row" }, auto, "Sincronizar automaticamente"), button("Copiar para um perfil meu", copy, "", { "data-key": "copy-profile" })),
-    el("div", { class: "row", style: "margin-top:.6rem" }, button("Sincronizar agora", sync, "primary"), button("Parar de seguir", stop, "ghost")),
+    el("label", { class: "row", style: "margin-top:.9rem" }, auto, "Sincronizar automaticamente"),
+    el("div", { class: "row", style: "margin-top:.8rem" }, button("Sincronizar agora", sync, "primary"), button("Copiar para um perfil meu", copy, "", { "data-key": "copy-profile" }), button("Parar de seguir", stop, "ghost")),
   );
 }
 
@@ -997,6 +1005,7 @@ async function followPack(friend, pack) {
       { class: "field" },
       el("p", {}, `"${pack.profile}" de ${friend.name} · ${game.name} · ${pack.mods} mod(s)`),
       el("p", { class: "muted small" }, "Cria um perfil seu que acompanha o dele: mods, versões e configurações. Os seus outros perfis não mudam."),
+      modsToFollow(friend, pack),
       el(
         "label",
         { class: "notice row" },
@@ -1026,8 +1035,57 @@ async function followPack(friend, pack) {
   modalRoot.querySelector(".actions button")?.focus();
 }
 
-function packList(friend, packs) {
-  if (!packs.length) return el("p", { class: "muted" }, `${friend.name} não está compartilhando nada aqui.`);
+/** A lista do que vai entrar, para a pessoa decidir antes. */
+function modsToFollow(friend, pack) {
+  const summary = el("p", { class: "small" }, "Lendo a lista de mods...");
+  const list = el("div", { class: "modlist", hidden: true });
+  invoke("friend_mods", { friend: friend.id, slot: pack.slot }).then(
+    (mods) => {
+      const outside = mods.filter((m) => m.local).length;
+      summary.textContent = outside
+        ? `Vão entrar ${mods.length} mod(s), ${outside} de fora da Thunderstore.`
+        : `Vão entrar ${mods.length} mod(s), todos da Thunderstore.`;
+      list.hidden = !mods.length;
+      // Os de fora primeiro: são os que pedem confiança.
+      list.replaceChildren(
+        ...[...mods].sort((a, b) => Number(b.local) - Number(a.local) || a.full_name.localeCompare(b.full_name)).map((m) =>
+          el(
+            "div",
+            { class: "modline" },
+            el("span", { class: "grow clip" }, m.full_name),
+            m.enabled ? null : el("span", { class: "chip" }, "desligado"),
+            m.local ? el("span", { class: "chip warn" }, "de fora") : null,
+            el("span", { class: "muted" }, m.version),
+          ),
+        ),
+      );
+    },
+    (error) => (summary.textContent = `Não deu para ver a lista: ${error}`),
+  );
+  return el("div", { class: "mods-preview" }, summary, list);
+}
+
+/** Por que não há modpack para mostrar. `all`: tudo que o amigo compartilha. */
+function whyNoPacks(friend, all, game) {
+  const theirs = friend.card?.app;
+  const names = [...new Set(all.map((p) => app.games.find((g) => g.id === p.game_id)?.name || p.game_id))];
+  const reason = all.length
+    ? `${friend.name} compartilha modpack de ${names.join(", ")}, e não de ${game.name}.`
+    : friend.slots
+      ? `${friend.name} compartilha um modpack que este app não conseguiu abrir. Atualizem o ASTERLINK nos dois PCs.`
+      : `${friend.name} não ligou "Compartilhar com amigos" em nenhum perfil. A chave fica na página do jogo, em Perfil.`;
+  const extra =
+    theirs && theirs !== app.info.version
+      ? `Vocês estão em versões diferentes: ${friend.name} na ${theirs}, você na ${app.info.version}.`
+      : friend.online
+        ? ""
+        : `${friend.name} está offline agora.`;
+  return el("div", { class: "why" }, el("p", { class: "muted" }, reason), extra ? el("p", { class: "muted small" }, extra) : null);
+}
+
+function packList(friend, all, game) {
+  const packs = game ? all.filter((p) => p.game_id === game.id) : all;
+  if (!packs.length) return whyNoPacks(friend, all, game);
   return el(
     "div",
     { class: "list" },
@@ -1057,7 +1115,7 @@ async function packsDialog() {
     app.net.friends.map(async (friend) => {
       try {
         const packs = await invoke("friend_packs", { friend: friend.id });
-        return [el("h2", {}, friend.name), packList(friend, packs.filter((p) => p.game_id === game.id))];
+        return [el("h2", {}, friend.name), packList(friend, packs, game)];
       } catch (error) {
         return [el("h2", {}, friend.name), el("p", { class: "notice error" }, String(error))];
       }
@@ -1119,6 +1177,7 @@ function portrait(person){
     ?el('img',{src:'data:image/jpeg;base64,'+photo,alt:''})
     :el('span',{class:'initial','aria-hidden':'true'},([...String(person.name||'').trim()][0]||'?').toUpperCase()));
   box.style.setProperty('--card',cardColor(person));
+  if(person.card?.frame)box.dataset.frame=person.card.frame;
   return box;
 }
 /** Recorta no meio, reduz e redesenha: os dados escondidos da foto ficam para trás. */
@@ -1212,7 +1271,7 @@ function friendsLive(){
   const trouble=serverTrouble();
   swap(server,
     trouble?el('p',{class:'notice '+(state==='connecting'?'':'error')},trouble):null,
-    state==='unset'?button('Abrir ajustes',()=>{settingsTab='profile';show('settings')},'primary'):null,
+    state==='unset'?button('Abrir ajustes',()=>{settingsTab='connection';show('settings')},'primary'):null,
     state==='replaced'?button('Usar neste PC',()=>call('reconnect'),'primary'):null);
   const remove=(f,inFlight=false)=>()=>{
     const text=inFlight?'O pedido para '+f.name+' será cancelado.':f.name+' deixará de ver seus modpacks.';
@@ -1225,7 +1284,7 @@ function friendsLive(){
     const actions=el('div',{class:'person-actions'},
       f.online?pictogram('ping','Testar conexão',()=>{closeModal();testLink(f)},'',{'data-key':'test:'+f.id}):null,
       pictogram('remove','Remover amigo',remove(f),'danger',{'data-key':'del:'+f.id}));
-    modal(f.name,actions,close=>[button('Fechar',close,'ghost')]);
+    modal(f.name,[profileCard(f),actions],close=>[button('Fechar',close,'ghost')]);
   };
   const answer=(r,accept)=>async()=>{
     await call('answer_request',{id:r.id,accept});await refreshNetwork();
@@ -1243,14 +1302,14 @@ function friendsLive(){
       pictogram('accept','Aceitar',answer(r,true),'confirm',{'data-key':'yes:'+r.id}))));
   const incomingFocused=requests.contains(document.activeElement);
   swap(requests,requestRows.length?peopleHeading('Pedidos recebidos',String(requestRows.length)):null,requestRows);
-  const rows=[...app.net.friends].sort((a,b)=>Number(b.online)-Number(a.online)||a.name.localeCompare(b.name,'pt-BR')).map(f=>el('article',{class:'person'},portrait(f),
+  const rows=[...app.net.friends].sort((a,b)=>Number(b.online)-Number(a.online)||a.name.localeCompare(b.name,'pt-BR')).map(f=>el('article',{class:'person','data-cover':String(f.card.cover||0)},portrait(f),
     bio(f,el('p',{class:'presence-state '+(f.online?'here':'away')},f.online?'Online':'Offline'),about(f)),
     el('div',{class:'people-tools'},
     pictogram('send',f.unread?`Conversar (${f.unread})`:'Conversar',()=>openChat(f),f.unread?'primary':'',{'data-key':'chat:'+f.id}),
     pictogram('packs','Modpacks',()=>friendPacks(f),'open-pack',{'data-key':'packs:'+f.id}),
     iconAction('more','Opções de '+f.name,options(f),'extra:'+f.id))));
   const hadFriendFocus=friends.contains(document.activeElement);
-  swap(friends,peopleHeading('Meus amigos',rows.length+' / 10'),rows.length?rows:el('p',{class:'vacant'},'Adicione um amigo pelo código para compartilhar modpacks.'));
+  swap(friends,peopleHeading('Meus amigos',rows.length+' / '+app.info.max_friends),rows.length?rows:el('p',{class:'vacant'},'Adicione um amigo pelo código para compartilhar modpacks.'));
   const sent=app.net.outgoing.map(f=>el('article',{class:'person'},portrait(f),
     bio(f,el('p',{class:'waiting'},glyph('clock'),'Aguardando resposta')),
     button('Cancelar pedido',remove(f,true),'ghost withdraw',{'data-key':'del:'+f.id})));
@@ -1285,32 +1344,54 @@ async function renderFriends(){
 }
 
 
-let settingsTab='audio';
-function renderSettings(){
+/* ---------- perfil ---------- */
+
+const COVER_NAMES=['Sem capa','Órbita','Cometa','Saturno','Céu'];
+const FRAME_NAMES=['Anel','Anel duplo','Brilho','Pontilhada'];
+
+/** O cartão de uma pessoa, como os amigos veem. */
+function profileCard(person){
+  const card=person.card||{};
+  const box=el('div',{class:'me-card','data-cover':String(card.cover||0)},
+    portrait(person),
+    el('div',{class:'me-who'},
+      el('strong',{class:'clip'},person.name||'Sem nome'),
+      card.phrase?el('p',{},card.phrase):null,
+      card.game?el('small',{},'Favorito: '+card.game):null));
+  box.style.setProperty('--card',cardColor(person));
+  return box;
+}
+
+async function renderMe(){
   backdrop(null);
+  if(app.info.network_error){
+    swap(main,el('div',{class:'space-page'},el('h1',{},'Perfil'),el('p',{class:'notice error'},app.info.network_error)));
+    return;
+  }
+  app.card=await call('my_card')||app.card;
+  if(app.view!=='me')return;
   const formName=el('input',{class:'input',id:'friend-name',value:app.info.player_name,maxLength:40,'data-key':'name'});
-  const url=el('input',{class:'input',id:'server-url',value:app.info.server_url,placeholder:'https://…workers.dev/sua-chave',maxLength:200,'data-key':'server',spellcheck:false});
   // O que está na tela, ainda sem salvar.
   const draft={...app.card};
-  const cardChanged=()=>['color','phrase','game','photo'].some(key=>draft[key]!==app.card[key]);
-  const save=pictogram('save','Salvar alterações',async()=>{
+  const cardChanged=()=>['color','phrase','game','photo','cover','frame'].some(key=>(draft[key]||0)!==(app.card[key]||0));
+  const preview=el('div',{class:'me-preview'});
+  const unsaved=()=>formName.value.trim()!==app.info.player_name||cardChanged();
+  const save=pictogram('save','Salvar perfil',async()=>{
     save.disabled=true;
-    let ok=await saveSettings({player_name:formName.value.trim(),server_url:url.value.trim()});
+    let ok=await saveSettings({player_name:formName.value.trim()});
     if(ok&&cardChanged()){
       const saved=await call('save_card',{card:draft});
       if(saved){app.card=saved;Object.assign(draft,saved)}
       ok=Boolean(saved);
     }
-    if(ok){toast('Alterações salvas.');await refreshNetwork()}
+    if(ok){toast('Perfil salvo.');await refreshNetwork()}
     changed();
   },'primary',{disabled:true});
-  const preview=el('div',{class:'photo-preview'});
-  const drawPreview=()=>preview.replaceChildren(portrait({name:formName.value,card:draft}));
   const changed=()=>{
-    save.disabled=!formName.value.trim()||(formName.value.trim()===app.info.player_name&&url.value.trim()===app.info.server_url&&!cardChanged());
-    drawPreview();
+    save.disabled=!formName.value.trim()||!unsaved();
+    preview.replaceChildren(profileCard({name:formName.value.trim(),card:draft}));
   };
-  [formName,url].forEach(field=>field.addEventListener('input',changed));
+  formName.addEventListener('input',changed);
   const file=el('input',{type:'file',accept:'image/*',hidden:true,id:'photo-file'});
   const removePhoto=button('Remover foto',()=>{draft.photo='';removePhoto.disabled=true;changed()},'ghost',{disabled:!draft.photo,'data-key':'no-photo'});
   file.addEventListener('change',async()=>{
@@ -1321,15 +1402,25 @@ function renderSettings(){
     removePhoto.disabled=false;
     changed();
   });
-  const swatches=COLOR_NAMES.map((name,index)=>{
-    const swatch=el('button',{type:'button',class:'swatch','aria-label':name,title:name,'aria-pressed':String(draft.color===index),'data-key':'color:'+index,onclick:()=>{
-      draft.color=index;
-      swatches.forEach((other,i)=>other.setAttribute('aria-pressed',String(i===index)));
-      changed();
-    }},index?'':'A');
-    if(index)swatch.style.background=CARD_COLORS[index-1];
-    return swatch;
-  });
+  /** Uma fileira de escolhas em que só uma fica marcada. */
+  const choices=(key,names,draw,group,label)=>{
+    const picks=names.map((name,index)=>{
+      const pick=el('button',{type:'button',class:group,'aria-label':name,title:name,'aria-pressed':String((draft[key]||0)===index),'data-key':key+':'+index,onclick:()=>{
+        draft[key]=index;
+        picks.forEach((other,i)=>other.setAttribute('aria-pressed',String(i===index)));
+        changed();
+      }});
+      draw(pick,index,name);
+      return pick;
+    });
+    return el('div',{class:'pref-field'},el('span',{},label),el('div',{class:'swatches',role:'group','aria-label':label},picks));
+  };
+  const colors=choices('color',COLOR_NAMES,(pick,i)=>{if(i)pick.style.background=CARD_COLORS[i-1];else pick.textContent='A'},'swatch','Cor');
+  const covers=choices('cover',COVER_NAMES,(pick,i,name)=>{pick.dataset.cover=String(i);pick.textContent=name},'cover-pick','Capa');
+  const frames=choices('frame',FRAME_NAMES,(pick,i,name)=>{
+    const sample=portrait({name:app.info.player_name,card:{color:1,frame:i}});
+    pick.append(sample,el('small',{},name));
+  },'frame-pick','Moldura da foto');
   const phrase=el('input',{class:'input',id:'card-phrase',value:draft.phrase,maxLength:60,placeholder:'Uma frase sua','data-key':'phrase'});
   phrase.addEventListener('input',()=>{draft.phrase=phrase.value.trim();changed()});
   const favorite=el('select',{class:'input',id:'card-game','data-key':'favorite'});
@@ -1343,21 +1434,49 @@ function renderSettings(){
   fillGames();
   if(!app.games.length)call('list_games').then(games=>{if(games){app.games=games;fillGames()}});
   favorite.addEventListener('change',()=>{draft.game=favorite.value;changed()});
-  drawPreview();
-  const profile=el('section',{class:'panel-content','aria-label':'Perfil e conexão'},
-    el('h2',{},'Perfil e conexão'),
-    el('div',{class:'photo-field'},preview,
-      el('div',{class:'photo-tools'},
-        el('div',{class:'photo-buttons'},button('Escolher foto',()=>file.click(),'',{'data-key':'photo'}),removePhoto,file),
-        el('small',{},'A foto e o resto do perfil vão direto do seu PC para o dos amigos. O servidor não recebe.'))),
-    el('label',{class:'pref-field'},el('span',{},glyph('user'),'Nome para os amigos'),formName),
+  changed();
+  swap(main,el('div',{class:'space-page me'},
+    el('div',{class:'page-title'},el('h1',{},'Perfil')),
+    el('div',{class:'me-layout'},
+      el('section',{class:'panel-content','aria-label':'Editar perfil'},
+        el('div',{class:'pref-field'},el('span',{},'Foto'),
+          el('div',{class:'photo-buttons'},button('Escolher foto',()=>file.click(),'',{'data-key':'photo'}),removePhoto,file)),
+        el('label',{class:'pref-field'},el('span',{},'Nome para os amigos'),formName),
+        el('label',{class:'pref-field'},el('span',{},'Frase'),phrase),
+        el('label',{class:'pref-field'},el('span',{},'Jogo favorito'),favorite),
+        colors,covers,frames),
+      el('aside',{class:'me-side'},
+        el('p',{class:'muted small'},'Como os amigos veem'),
+        preview,
+        save,
+        el('p',{class:'muted small'},'A foto e o resto do perfil vão direto do seu PC para o dos amigos. O servidor não recebe.')))));
+}
+
+let settingsTab='audio';
+function renderSettings(){
+  backdrop(null);
+  const url=el('input',{class:'input',id:'server-url',value:app.info.server_url,placeholder:'https://…workers.dev/sua-chave',maxLength:200,'data-key':'server',spellcheck:false});
+  const save=pictogram('save','Salvar alterações',async()=>{
+    save.disabled=true;
+    if(await saveSettings({server_url:url.value.trim()})){toast('Alterações salvas.');await refreshNetwork()}
+    changed();
+  },'primary',{disabled:true});
+  const changed=()=>{save.disabled=url.value.trim()===app.info.server_url};
+  url.addEventListener('input',changed);
+  const preference=(key,label,hint)=>{
+    const input=el('input',{type:'checkbox',class:'switch',checked:app.info[key],'data-key':key,onchange:async()=>{
+      const next={tray:app.info.tray,notify:app.info.notify,[key]:input.checked};
+      try{await invoke('set_preferences',next);Object.assign(app.info,next)}catch(error){toast(error,true);input.checked=app.info[key]}
+    }});
+    return el('div',{class:'pref-block'},el('label',{class:'row spread pref'},label,input),el('p',{class:'muted small'},hint));
+  };
+  const connection=el('section',{class:'panel-content','aria-label':'Conexão e avisos'},
+    el('h2',{},'Conexão e avisos'),
+    preference('tray','Continuar na bandeja ao fechar','Fechar a janela deixa o app perto do relógio, para receber mensagens e convites.'),
+    preference('notify','Avisos do Windows','Mensagem, pedido de amizade e convite de party, quando o app não está na frente.'),
     el('label',{class:'pref-field'},el('span',{},glyph('server'),'Endereço do servidor'),url,
       el('small',{},'Use o mesmo endereço dos seus amigos, com a chave de convite no fim. O servidor guarda os vínculos de amizade e os modpacks cifrados.')),
     save);
-  url.closest('label').before(
-    el('div',{class:'pref-field'},el('span',{},'Cor do cartão'),el('div',{class:'swatches',role:'group','aria-label':'Cor do cartão'},swatches)),
-    el('label',{class:'pref-field'},el('span',{},'Frase'),phrase),
-    el('label',{class:'pref-field'},el('span',{},'Jogo favorito'),favorite));
   const shortcut=(label,keys,pad)=>el('div',{class:'binding'},el('span',{},label),el('div',{},keys.map(k=>el('kbd',{},k))),pad?el('kbd',{},pad):null);
   const keys=el('section',{class:'panel-content','aria-label':'Controles'},el('h2',{},'Controles'),
     el('div',{class:'binding cap'},el('span',{},'Ação'),el('span',{},'Teclado'),el('span',{},'Controle')),
@@ -1383,7 +1502,7 @@ function renderSettings(){
   const replay=sound.querySelector('.replay');
   replay.prepend(glyph('play'));
   sound.insertBefore(el('div',{class:'preview-open'},el('div',{},el('img',{alt:'',src:document.querySelector('.brand img').src}),el('span',{},'ASTERLINK')),replay),toggles[0]);
-  const pages=[['audio','headphones','Som e movimento',sound],['profile','profile','Perfil e conexão',profile],['keys','pad','Controles',keys],['about','info','Sobre',about]];
+  const pages=[['audio','headphones','Som e movimento',sound],['connection','server','Conexão e avisos',connection],['keys','pad','Controles',keys],['about','info','Sobre',about]];
   const rail=el('div',{class:'preferences-list','aria-label':'Seções de ajustes',role:'group'});
   function select(tab){
     settingsTab=tab;
@@ -1412,7 +1531,8 @@ function focusable(scope) {
   return [...scope.querySelectorAll("button:not(:disabled), input, select")].filter((n) => n.getClientRects().length);
 }
 
-const scope = () => modalRoot.querySelector(".modal") || document.body;
+// Com o foco na conversa aberta, as setas não escapam para o que está atrás.
+const scope = () => modalRoot.querySelector(".modal") || (chatOpen && dock().contains(document.activeElement) ? dock() : document.body);
 
 function focusFirst() {
   (focusable(modalRoot)[0] || focusable(main)[0] || focusable(document.body)[0])?.focus({ preventScroll: true });
@@ -1502,6 +1622,8 @@ async function toggleFullscreen() {
 }
 
 function onKey(event) {
+  // Com a lista aberta, as teclas são dela.
+  if (event.target.tagName === "OPTION") return;
   if(!closeModal && app.view==='games' && (event.ctrlKey||event.metaKey) && event.key.toLowerCase()==='k'){
     event.preventDefault();
     const field=main.querySelector('[data-key="game-search"]');
@@ -1601,12 +1723,36 @@ function updateBadge() {
   badge.textContent = count;
 }
 
+// Guardado na bandeja: o que chegar não conta como visto.
+let inTray = false;
+const away = () => inTray || document.hidden;
+/** Aviso do Windows. O Rust só mostra se a janela não estiver na frente. */
+const windowsNotice = (title, body) => invoke("notify", { title, body }).catch(() => {});
+
+/** A conferência do registro depois de o jogo abrir. */
+function tellOwnMods(mods) {
+  if (!hasTrouble(mods)) return;
+  windowsNotice("Problema nos seus mods", troubleText(mods));
+  // O aviso fica na tela até a pessoa fechar, sem passar por cima de outro.
+  if (closeModal || app.busy) return toast(troubleText(mods), true);
+  const list = (title, names) => names.length
+    ? el("div", {}, el("b", {}, title), el("ul", { class: "trouble-list" }, names.map((name) => el("li", {}, name))))
+    : null;
+  modal("Problema nos mods", el("div", { class: "field" },
+    el("p", { class: "muted small" }, `No perfil "${mods.profile}", pelo registro do BepInEx.`),
+    list("Não carregou", mods.failed),
+    list("Deu erro", mods.errored)), (close) => [button("Entendi", close, "primary")]);
+}
+
 async function refreshNetwork() {
   if (app.info.network_error) return netLabel();
   const before = app.net.requests.length;
   app.net = await invoke("network");
   const requests = app.net.requests;
-  if (app.networkReady && requests.length > before) toast(`${requests.at(-1).name} quer ser seu amigo. Veja em Amigos.`);
+  if (app.networkReady && requests.length > before) {
+    toast(`${requests.at(-1).name} quer ser seu amigo. Veja em Amigos.`);
+    windowsNotice(requests.at(-1).name, "Quer ser seu amigo no ASTERLINK.");
+  }
   chatNews();
   updateBadge();
   app.networkReady = true;
@@ -1628,6 +1774,12 @@ async function start() {
   requestAnimationFrame(pollPad);
   await listen("net-changed", () => refreshNetwork().then(refreshParty).catch(() => {}));
   await listen("party-changed", () => refreshParty());
+  await listen("mods-checked", ({ payload }) => tellOwnMods(payload));
+  await listen("tray", ({ payload }) => {
+    inTray = payload;
+    // De volta à frente: a conversa aberta agora foi vista.
+    if (!inTray) refreshNetwork().catch(() => {});
+  });
   await listen("progress", ({ payload: [done, total, name] }) => {
     const box = document.getElementById("progress");
     box.hidden = false;
@@ -1697,7 +1849,7 @@ const station=(()=>{
   const splash=document.getElementById('splash');
   const skip=document.getElementById('skip');
   const logo=document.querySelector('.brand');
-  const regions=['topbar','main','hints','modal-root'].map(id=>document.getElementById(id));
+  const regions=['topbar','main','hints','chatdock','modal-root'].map(id=>document.getElementById(id));
   glyphs.volume='<path d="M3 9h4l5-4v14l-5-4H3zM16 8a6 6 0 0 1 0 8M19 5a10 10 0 0 1 0 14"/>';
   glyphs.silent='<path d="M3 9h4l5-4v14l-5-4H3zM16 9l6 6m0-6-6 6"/>';
   let timer,prior,returning=false,lastSound=null;
@@ -1710,7 +1862,9 @@ const station=(()=>{
     const output=document.querySelector('#sfx-val');
     if(output){
       output.textContent=muted?'Mudo':level+'%';
-      document.querySelector('#sfx-volume').value=level;
+      const slider=document.querySelector('#sfx-volume');
+      slider.value=level;
+      slider.style.setProperty('--fill',level+'%');
       document.querySelector('#sfx-toggle').checked=on;
     }
     save('level',level);save('muted',muted?'1':'0');
@@ -1799,7 +1953,7 @@ const station=(()=>{
   document.addEventListener('keydown',()=>document.body.classList.add('keyboard'),true);
   document.addEventListener('pointerdown',()=>document.body.classList.remove('keyboard'),true);
   function controls(){
-    const volume=el('input',{type:'range',id:'sfx-volume',min:'0',max:'100',value:level,'aria-label':'Volume dos efeitos',
+    const volume=el('input',{type:'range',id:'sfx-volume',min:'0',max:'100',value:level,'aria-label':'Volume dos efeitos',style:'--fill:'+level+'%',
       oninput:e=>{level=Number(e.target.value);muted=level===0;sync()},onchange:()=>play('tap')});
     const toggleSwitch=(label,checked,fn,id='')=>el('label',{class:'row spread pref'},label,el('input',{type:'checkbox',class:'switch',id,checked,onchange:fn}));
     const playAgain=button('Rever abertura',()=>showIntro(true),'replay',{disabled:!motionAllowed()});

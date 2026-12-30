@@ -1,0 +1,132 @@
+//! Depois de abrir o jogo com mods, confere no registro do BepInEx quem não
+//! carregou e quem deu erro, e conta à party.
+
+use crate::state::AppState;
+use modlink_core::detect;
+use modlink_core::modlog::{self, ModReport};
+use serde::Serialize;
+use std::path::PathBuf;
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
+use tauri::{Emitter, Manager};
+
+const EVERY: Duration = Duration::from_secs(3);
+/// Depois de carregar, os mods ainda se acertam: espera antes do veredito.
+const SETTLE: Duration = Duration::from_secs(8);
+/// Quanto esperar o jogo abrir e o carregador terminar.
+const GIVE_UP: Duration = Duration::from_secs(3 * 60);
+
+/// A conferência da última vez que o jogo foi aberto daqui.
+#[derive(Default)]
+pub struct Health {
+    /// Cada abertura é uma conferência nova; a anterior para sozinha.
+    round: u64,
+    /// Ainda sem veredito.
+    pub pending: bool,
+    pub report: Option<ModReport>,
+}
+
+#[derive(Clone, Serialize)]
+struct Checked {
+    profile: String,
+    #[serde(flatten)]
+    report: ModReport,
+}
+
+/// Uma abertura sem o que conferir: esquece a anterior.
+pub fn forget(state: &AppState) {
+    let mut health = state.health.lock().unwrap();
+    health.round += 1;
+    health.pending = false;
+    health.report = None;
+}
+
+pub struct Launched {
+    pub game: String,
+    pub profile: String,
+    pub profile_dir: PathBuf,
+    pub exe_names: Vec<String>,
+    /// Antes de o jogo abrir.
+    pub since: SystemTime,
+}
+
+pub fn watch(state: &AppState, launched: Launched) {
+    forget(state);
+    let round = {
+        let mut health = state.health.lock().unwrap();
+        health.pending = true;
+        health.round
+    };
+    let handle = state.handle.clone();
+    thread::spawn(move || {
+        let state = handle.state::<AppState>();
+        let log = modlog::path(&launched.profile_dir);
+        let started = Instant::now();
+        let mut loaded_at = None;
+        let mut seen_running = false;
+        let mut told = ModReport::default();
+        loop {
+            thread::sleep(EVERY);
+            let running = detect::running(&launched.exe_names);
+            seen_running |= running;
+            let closed = seen_running && !running;
+            let reading = modlog::read_since(&log, launched.since);
+            if reading.as_ref().is_some_and(|r| r.complete) {
+                loaded_at.get_or_insert_with(Instant::now);
+            }
+            let due = loaded_at.is_some_and(|at: Instant| at.elapsed() >= SETTLE)
+                || started.elapsed() >= GIVE_UP
+                || closed;
+            if due {
+                let report = reading.map(|r| r.report);
+                {
+                    let mut health = state.health.lock().unwrap();
+                    if health.round != round {
+                        return;
+                    }
+                    health.pending = false;
+                    health.report = report.clone();
+                }
+                // Sem registro não dá para afirmar nada.
+                if let Some(report) = report {
+                    share(&state, &launched, &report);
+                    if report != told {
+                        let checked = Checked {
+                            profile: launched.profile.clone(),
+                            report: report.clone(),
+                        };
+                        let _ = handle.emit("mods-checked", checked);
+                        told = report;
+                    }
+                }
+            } else if state.health.lock().unwrap().round != round {
+                return;
+            }
+            if closed || (!seen_running && started.elapsed() >= GIVE_UP) {
+                break;
+            }
+        }
+        let mut health = state.health.lock().unwrap();
+        if health.round == round {
+            health.pending = false;
+        }
+    });
+}
+
+/// Na party deste jogo, o anfitrião fica sabendo.
+fn share(state: &AppState, launched: &Launched, report: &ModReport) {
+    let Ok(node) = &state.network else {
+        return;
+    };
+    let Some(party) = node.party().filter(|p| p.game_id == launched.game) else {
+        return;
+    };
+    let profile = if party.hosting {
+        Some(party.profile)
+    } else {
+        state.party.lock().unwrap().mirror_name()
+    };
+    if profile.as_deref() == Some(launched.profile.as_str()) {
+        node.set_party_mods(report.clone());
+    }
+}

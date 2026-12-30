@@ -69,7 +69,7 @@ fn install(folder: String) -> Result<(), String> {
         return Err("Escolha uma pasta válida.".into());
     }
     if motor::app_is_open(&dir) {
-        return Err("O ASTERLINK está aberto. Feche o app e tente de novo.".into());
+        return Err("O ASTERLINK está aberto. Se a janela já está fechada, clique com o direito no ícone perto do relógio e escolha Sair.".into());
     }
     if !motor::can_write(&dir) {
         return Err("Não dá para gravar nessa pasta. Escolha outra.".into());

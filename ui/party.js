@@ -12,6 +12,8 @@ const PARTY_STEPS = {
 };
 let partyBody = null;
 const seenInvites = new Set();
+// O que já foi avisado sobre os mods de cada convidado.
+const toldMods = new Map();
 const trusting = new Set();
 let codeDraft = "";
 
@@ -24,6 +26,7 @@ async function refreshParty() {
   }
   const before = app.party.party;
   app.party = screen;
+  tellGuestMods(screen.party);
   const invite = screen.invites[0];
   const chip = document.getElementById("party");
   chip.hidden = !screen.party && !invite;
@@ -35,6 +38,7 @@ async function refreshParty() {
   if (partyBody?.isConnected) drawParty();
   if (invite && !seenInvites.has(invite.party)) {
     seenInvites.add(invite.party);
+    windowsNotice(invite.host_name, `Chamou você para jogar ${invite.game_name}.`);
     // Sem passar por cima do que a pessoa está fazendo.
     if (!closeModal && !app.busy) openParty();
     else if (!partyBody?.isConnected) toast(`${invite.host_name} chamou você para jogar ${invite.game_name}.`);
@@ -56,6 +60,38 @@ const partyCall = async (command, args) => {
   await refreshParty();
 };
 
+const hasTrouble = (mods) => Boolean(mods && (mods.failed.length || mods.errored.length));
+
+/** Uma frase: quem não carregou e quem deu erro. */
+function troubleText(mods) {
+  const parts = [];
+  if (mods.failed.length) parts.push(`Não carregou: ${mods.failed.join(", ")}`);
+  if (mods.errored.length) parts.push(`Deu erro: ${mods.errored.join(", ")}`);
+  return parts.join(". ");
+}
+
+function modsLine(mods) {
+  if (!mods) return null;
+  if (!hasTrouble(mods)) return el("p", { class: "muted small" }, "Mods carregados sem erro.");
+  return el("div", { class: "trouble small" },
+    mods.failed.length ? el("p", {}, el("b", {}, "Não carregou: "), mods.failed.join(", ")) : null,
+    mods.errored.length ? el("p", {}, el("b", {}, "Deu erro: "), mods.errored.join(", ")) : null);
+}
+
+/** No anfitrião: avisa quando o mod de um convidado falha. */
+function tellGuestMods(party) {
+  if (!party?.hosting) return toldMods.clear();
+  for (const member of party.members) {
+    if (!hasTrouble(member.mods)) continue;
+    const text = troubleText(member.mods);
+    const key = `${party.id}:${member.id}`;
+    if (toldMods.get(key) === text) continue;
+    toldMods.set(key, text);
+    toast(`Mods de ${member.name}: ${text}`, true);
+    windowsNotice(`Problema nos mods de ${member.name}`, text);
+  }
+}
+
 function memberList(members) {
   return el(
     "div",
@@ -64,11 +100,17 @@ function memberList(members) {
       el(
         "div",
         { class: "item" },
-        el("div", { class: "grow" }, m.name),
+        el("div", { class: "grow" }, m.name, modsLine(m.mods)),
         el("span", { class: `chip ${m.step === "ready" || m.step === "playing" ? "on" : ""} ${m.step === "no_game" ? "warn" : ""}` }, PARTY_STEPS[m.step]),
       ),
     ),
   );
+}
+
+/** O resultado da conferência deste PC. */
+function ownMods(party) {
+  if (!party.mods) return null;
+  return el("div", {}, el("b", { class: "small" }, "Seus mods"), modsLine(party.mods));
 }
 
 function inviteCard(invite) {
@@ -115,6 +157,7 @@ function hostView({ party, game_name, note }) {
     el("b", {}, `Sua party · ${game_name}`),
     el("p", { class: "muted small" }, `Clique em ▶ Jogar no perfil "${party.profile}" e crie a sala no jogo. O jogo dos amigos abre sozinho.`),
     note ? el("p", { class: "notice" }, note) : null,
+    ownMods(party),
     party.members.length ? memberList(party.members) : el("p", { class: "muted" }, "Ninguém chamado ainda."),
     others.length
       ? el("div", { class: "row" }, others.map((f) => button(`Chamar ${f.name}`, () => partyCall("party_invite", { friend: f.id }), "", { "data-key": `call:${f.id}` })))
@@ -143,6 +186,7 @@ function guestView(screen) {
     el("p", {}, guestStatus(screen)),
     profile ? el("p", { class: "muted small" }, `Seu perfil nesta party: "${profile}".`) : null,
     note ? el("p", { class: "notice" }, note) : null,
+    ownMods(party),
     memberList(party.members),
     party.code ? el("div", { class: "row" }, el("div", { class: "grow" }, code), button("Copiar", () => copyText(code), "", { "data-key": "copy-code" })) : null,
     el(
@@ -174,8 +218,10 @@ function partyFromGame() {
   if (trouble || !online.length) {
     return modal("Criar party", el("p", {}, trouble || "Nenhum amigo online agora."), (close) => [button("Fechar", close, "ghost")]);
   }
-  const choices = online.map((friend) => {
-    const box = el("input", { type: "checkbox", class: "switch", checked: true, "data-key": `invite:${friend.id}` });
+  const room = app.info.max_party;
+  const choices = online.map((friend, i) => {
+    // Só cabem tantos numa party: os que passam começam desmarcados.
+    const box = el("input", { type: "checkbox", class: "switch", checked: i < room, "data-key": `invite:${friend.id}` });
     return { friend, box, row: el("label", { class: "row" }, box, friend.name) };
   });
   const profile = app.profile;
@@ -185,6 +231,7 @@ function partyFromGame() {
       "div",
       { class: "field" },
       el("p", { class: "muted small" }, `Quem for chamado entra com o perfil "${profile}". Enquanto a party durar, ele fica compartilhado com todos os seus amigos.`),
+      online.length > room ? el("p", { class: "muted small" }, `Cabem até ${room} por party.`) : null,
       choices.map((c) => c.row),
     ),
     (close) => [

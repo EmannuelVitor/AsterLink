@@ -3,23 +3,45 @@
 mod autosync;
 mod chat;
 mod commands;
+mod desktop;
+mod health;
 mod party;
 mod state;
 
+use tauri::webview::PageLoadEvent;
 use tauri::Manager;
 
 fn main() {
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    // Com a janela na bandeja, abrir o atalho de novo só a traz de volta. Cópias
+    // de teste (MODLINK_DATA_DIR) ficam de fora, para rodar ao lado da instalada.
+    if std::env::var_os("MODLINK_DATA_DIR").is_none() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            desktop::open_window(app)
+        }));
+    }
+    builder
+        // A janela nasce escondida e só aparece com a página pronta: antes disso
+        // o WebView mostra branco.
+        .on_page_load(|webview, page| {
+            if page.event() == PageLoadEvent::Finished {
+                let _ = webview.window().show();
+            }
+        })
         .setup(|app| {
             let state = state::AppState::start(app.handle().clone())?;
             app.manage(state);
             autosync::start(app.handle().clone());
             party::start(app.handle().clone());
+            desktop::start(app.handle())?;
             Ok(())
         })
+        .on_window_event(desktop::window_event)
         .invoke_handler(tauri::generate_handler![
             commands::get_state,
             commands::save_settings,
+            commands::set_preferences,
+            commands::notify,
             commands::reconnect,
             commands::list_games,
             commands::set_game_dir,
@@ -46,6 +68,7 @@ fn main() {
             commands::unfriend,
             commands::probe,
             commands::friend_packs,
+            commands::friend_mods,
             commands::profile_info,
             commands::set_shared,
             commands::follow_pack,

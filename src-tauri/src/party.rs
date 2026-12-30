@@ -49,6 +49,11 @@ pub struct Run {
 }
 
 impl Run {
+    /// O perfil que o convidado usa nesta party.
+    pub fn mirror_name(&self) -> Option<String> {
+        self.profile.clone()
+    }
+
     /// Zera quando a party é outra.
     fn follow(&mut self, party: Option<&Party>) -> bool {
         let id = party.map(|p| p.id.as_str()).unwrap_or_default();
@@ -472,6 +477,12 @@ fn watch_guest(app: &AppHandle, state: &AppState, party: &Party, rooms: &mut Opt
         .ok()
         .and_then(|c| c.game(&party.game_id).map(|g| detect::running(&g.exe_names)))
         .unwrap_or(false);
+    // A entrada espera a conferência dos mods do jogo que abrimos daqui.
+    let (mods_pending, mods_broken) = {
+        let health = state.health.lock().unwrap();
+        let broken = health.report.as_ref().map_or(0, |r| r.failed.len());
+        (health.pending, broken)
+    };
     let mut run = state.party.lock().unwrap();
     let appeared = run.lobby.is_some() != lobby.is_some();
     run.lobby = lobby;
@@ -496,7 +507,16 @@ fn watch_guest(app: &AppHandle, state: &AppState, party: &Party, rooms: &mut Opt
         at_menu,
         lobby,
         joined: run.joined,
+        mods_pending: run.launched.is_some() && mods_pending,
+        mods_broken: run.launched.is_some() && mods_broken > 0,
     });
+    // Com mod que não carregou, a entrada fica por conta da pessoa.
+    let mut warned = false;
+    if run.launched.is_some() && !run.joined && lobby.is_some() && mods_broken > 0 {
+        let note = "algum mod não carregou; a entrada automática parou. Use Entrar na sala se quiser assim mesmo";
+        warned = run.note.as_deref() != Some(note);
+        run.note = Some(note.into());
+    }
     drop(run);
     let result = match action {
         Action::Wait => Ok(()),
@@ -515,7 +535,7 @@ fn watch_guest(app: &AppHandle, state: &AppState, party: &Party, rooms: &mut Opt
         run.launched.get_or_insert_with(SystemTime::now);
         run.joined = true;
     }
-    if appeared || action != Action::Wait {
+    if appeared || warned || action != Action::Wait {
         changed(app);
     }
 }

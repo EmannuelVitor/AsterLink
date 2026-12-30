@@ -13,6 +13,9 @@ use std::path::Path;
 pub const MAX_PHOTO: usize = 100 * 1024;
 /// Quantas cores de cartão o app tem. 0 = automática.
 pub const COLORS: u8 = 6;
+/// Capas e molduras que o app sabe desenhar. 0 = nenhuma.
+pub const COVERS: u8 = 4;
+pub const FRAMES: u8 = 3;
 const MAX_PHRASE: usize = 60;
 const MAX_GAME: usize = 60;
 
@@ -24,6 +27,17 @@ pub struct Card {
     pub game: String,
     /// JPEG em base64. Vazio = sem foto.
     pub photo: String,
+    #[serde(skip_serializing_if = "is_none")]
+    pub cover: u8,
+    #[serde(skip_serializing_if = "is_none")]
+    pub frame: u8,
+    /// Versão do app de quem mandou. Só viaja entre os PCs; vazio até a 0.3.1.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub app: String,
+}
+
+fn is_none(choice: &u8) -> bool {
+    *choice == 0
 }
 
 impl Card {
@@ -37,6 +51,14 @@ impl Card {
             color: if self.color <= COLORS { self.color } else { 0 },
             phrase: text(self.phrase, MAX_PHRASE),
             game: text(self.game, MAX_GAME),
+            cover: if self.cover <= COVERS { self.cover } else { 0 },
+            frame: if self.frame <= FRAMES { self.frame } else { 0 },
+            app: self
+                .app
+                .chars()
+                .filter(|c| c.is_ascii_digit() || *c == '.')
+                .take(16)
+                .collect(),
             photo: if is_jpeg(&self.photo) {
                 self.photo
             } else {
@@ -88,8 +110,18 @@ mod tests {
             phrase: "Só jogo de tanque".into(),
             game: "R.E.P.O.".into(),
             photo: jpeg(MAX_PHOTO),
+            cover: COVERS,
+            frame: FRAMES,
+            app: "0.3.2".into(),
         };
         assert_eq!(card.clone().clean(), card);
+    }
+
+    #[test]
+    fn quem_nao_mexeu_na_capa_manda_o_mesmo_perfil_de_antes() {
+        // Senão um app desatualizado acharia o perfil diferente a cada conferida.
+        let json = serde_json::to_string(&Card::default()).unwrap();
+        assert_eq!(json, r#"{"color":0,"phrase":"","game":"","photo":""}"#);
     }
 
     #[test]
@@ -99,9 +131,14 @@ mod tests {
             phrase: format!("oi\n\u{7}{}", "a".repeat(200)),
             game: "b".repeat(200),
             photo: jpeg(MAX_PHOTO + 1),
+            cover: COVERS + 1,
+            frame: FRAMES + 1,
+            app: "<b>1.0</b>".into(),
         }
         .clean();
         assert_eq!(card.color, 0);
+        assert_eq!((card.cover, card.frame), (0, 0));
+        assert_eq!(card.app, "1.0", "a versão é só número e ponto");
         assert_eq!(card.phrase, format!("oi{}", "a".repeat(58)));
         assert_eq!(card.game.chars().count(), 60);
         assert_eq!(card.photo, "", "foto grande demais sai");

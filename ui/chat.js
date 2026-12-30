@@ -2,70 +2,193 @@
 
 /* ---------- chat ---------- */
 
-// A conversa aberta: { friend, log, notice, input, send, gif, panel }.
+// O painel do canto. Recolhido, mostra a última mensagem de cada amigo;
+// aberto, a lista e a conversa lado a lado.
+
+// A conversa aberta: { id, log, list, head, notice, input, send, gif, panel, stick }.
 let chatOpen = null;
 const unreadSeen = new Map();
+// Na tela do jogo o painel começa recolhido: a lista espremeria o menu.
+let dockPeek = false;
 
+const dock = () => document.getElementById("chatdock");
 const gifsHidden = () => localStorage.getItem("asterlink.gifs") === "off";
+const dockFolded = () => localStorage.getItem("asterlink.dock") === "min";
 
-const when = (ms) => {
-  const date = new Date(ms);
-  const time = date.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
-  return date.toDateString() === new Date().toDateString()
-    ? time
-    : `${date.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" })} ${time}`;
-};
+const clockTime = (ms) => new Date(ms).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+const shortDate = (ms) => new Date(ms).toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" });
+const sameDay = (a, b) => new Date(a).toDateString() === new Date(b).toDateString();
+const dayName = (ms) =>
+  sameDay(ms, Date.now()) ? "Hoje" : sameDay(ms, Date.now() - 864e5) ? "Ontem" : shortDate(ms);
+
+/** Quem falou por último vem primeiro; sem conversa, quem está online. */
+const threads = () =>
+  [...app.net.friends].sort(
+    (a, b) =>
+      (b.last?.at_ms ?? 0) - (a.last?.at_ms ?? 0) ||
+      Number(b.online) - Number(a.online) ||
+      a.name.localeCompare(b.name, "pt-BR"),
+  );
+
+const face = (friend) =>
+  el("span", { class: `face ${friend.online ? "online" : ""}` }, portrait(friend));
+
+function threadRow(friend) {
+  const last = friend.last;
+  const preview = !last ? "Sem mensagens" : `${last.mine ? "Você: " : ""}${last.text || "GIF"}`;
+  return el(
+    "button",
+    {
+      type: "button",
+      class: `thread ${friend.unread ? "unread" : ""}`,
+      "data-key": `thread:${friend.id}`,
+      "aria-current": chatOpen?.id === friend.id ? "true" : null,
+      onclick: () => openChat(friend),
+    },
+    face(friend),
+    el("strong", {}, friend.name),
+    el("small", {}, last ? (sameDay(last.at_ms, Date.now()) ? clockTime(last.at_ms) : shortDate(last.at_ms)) : ""),
+    el("span", { class: "preview" }, preview),
+    friend.unread ? el("b", { class: "count", "aria-label": `${friend.unread} não vistas` }, String(friend.unread)) : null,
+  );
+}
+
+/* ----- o painel ----- */
+
+function renderDock() {
+  const box = dock();
+  const visible = !app.info.network_error && app.net.friends.length > 0;
+  if (chatOpen && !app.net.friends.some((f) => f.id === chatOpen.id)) chatOpen = null;
+  box.hidden = !visible;
+  document.body.classList.toggle("has-dock", visible);
+  if (!visible) {
+    main.style.paddingBottom = "";
+    return;
+  }
+  box.classList.toggle("open", !!chatOpen);
+  if (chatOpen) {
+    const friend = app.net.friends.find((f) => f.id === chatOpen.id);
+    swap(chatOpen.list, threads().map(threadRow));
+    swap(
+      chatOpen.head,
+      face(friend),
+      el("div", { class: "who" }, el("strong", {}, friend.name), el("small", { class: friend.online ? "here" : "" }, friend.online ? "Online" : "Offline")),
+    );
+    main.style.paddingBottom = "";
+    return;
+  }
+  const unread = app.net.friends.reduce((sum, f) => sum + f.unread, 0);
+  const inGame = app.view === "game";
+  const folded = inGame ? !dockPeek : dockFolded();
+  swap(
+    box,
+    el(
+      "button",
+      {
+        type: "button",
+        class: "dock-title",
+        "data-key": "dock-fold",
+        "aria-expanded": String(!folded),
+        onclick: () => {
+          if (inGame) dockPeek = folded;
+          else localStorage.setItem("asterlink.dock", folded ? "open" : "min");
+          renderDock();
+        },
+      },
+      "Conversas",
+      unread ? el("b", { class: "count" }, String(unread)) : null,
+      el("span", { class: "chevron", "aria-hidden": "true" }),
+    ),
+    folded ? null : el("div", { class: "threads" }, threads().map(threadRow)),
+  );
+  // Só o que o painel cobre da página vira espaço embaixo. Na tela do jogo,
+  // a lista aberta passa por cima em vez de encolher o menu.
+  const covered = inGame && !folded ? box.firstElementChild.offsetHeight : box.offsetHeight;
+  const overlap = main.getBoundingClientRect().bottom - (box.getBoundingClientRect().bottom - covered);
+  main.style.paddingBottom = overlap > 0 ? `${overlap + 8}px` : "";
+}
+
+function collapseChat() {
+  const id = chatOpen?.id;
+  if (!id) return;
+  chatOpen = null;
+  dock().replaceChildren();
+  renderDock();
+  dock().querySelector(`[data-key="thread:${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
+}
+
+/* ----- a conversa ----- */
+
+/** Fica no fim enquanto a pessoa não subir para ler o que passou. */
+function toBottom(open) {
+  if (open?.stick) open.log.scrollTop = open.log.scrollHeight;
+}
 
 function gifImage(gif) {
-  // O tamanho só se sabe quando carrega: quem estava no fim continua no fim.
-  const image = () =>
-    el("img", {
+  const image = () => {
+    // Reserva o espaço antes de carregar, para a conversa não pular.
+    const scale = gif.width && gif.height ? Math.min(1, 220 / gif.width, 170 / gif.height) : 0;
+    return el("img", {
       class: "chat-gif",
       src: gif.url,
       alt: "GIF",
-      onload: (e) => {
-        const log = e.target.closest(".chat-log");
-        if (log && log.scrollHeight - log.scrollTop - log.clientHeight < e.target.height + 60) log.scrollTop = log.scrollHeight;
-      },
+      width: scale ? Math.round(gif.width * scale) : null,
+      height: scale ? Math.round(gif.height * scale) : null,
+      onload: () => toBottom(chatOpen),
     });
+  };
   if (!gifsHidden()) return image();
   // Sem baixar nada do Klipy até a pessoa pedir.
   const show = button("Mostrar GIF", () => show.replaceWith(image()), "ghost", { "data-key": `gif:${gif.url}` });
   return show;
 }
 
-function bubble(message) {
-  return el(
-    "div",
-    { class: `msg ${message.mine ? "mine" : ""}` },
-    message.gif ? gifImage(message.gif) : null,
-    message.text ? el("p", {}, message.text) : null,
-    el("small", {}, when(message.at_ms)),
-  );
+/** Os balões, com o dia entre eles e a hora uma vez por sequência. */
+function bubbles(messages) {
+  return messages.flatMap((message, i) => {
+    const before = messages[i - 1];
+    const after = messages[i + 1];
+    const mine = message.mine ? "mine" : "";
+    const runsOn = after && after.mine === message.mine && after.at_ms - message.at_ms < 5 * 60000 && sameDay(after.at_ms, message.at_ms);
+    return [
+      before && sameDay(before.at_ms, message.at_ms) ? null : el("div", { class: "day" }, dayName(message.at_ms)),
+      el(
+        "div",
+        { class: `msg ${mine} ${message.gif && !message.text ? "only-gif" : ""}` },
+        message.gif ? gifImage(message.gif) : null,
+        message.text ? el("p", {}, message.text) : null,
+      ),
+      runsOn ? null : el("small", { class: `stamp ${mine}` }, clockTime(message.at_ms)),
+    ];
+  });
 }
 
 async function loadChat() {
   const open = chatOpen;
-  if (!open?.log.isConnected) return;
-  const screen = await call("chat_open", { friend: open.friend.id });
+  if (!open) return;
+  const screen = await call("chat_open", { friend: open.id });
   if (!screen || chatOpen !== open) return;
-  const atEnd = open.log.scrollHeight - open.log.scrollTop - open.log.clientHeight < 40;
-  const first = !open.log.childElementCount;
   const signature = JSON.stringify([screen.messages.at(-1)?.id, screen.messages.length, gifsHidden()]);
   if (signature !== open.signature) {
     open.signature = signature;
-    swap(open.log, screen.messages.length ? screen.messages.map(bubble) : el("p", { class: "muted" }, "Nenhuma mensagem ainda."));
-    if (atEnd || first) open.log.scrollTop = open.log.scrollHeight;
+    swap(open.log, screen.messages.length ? bubbles(screen.messages) : el("p", { class: "empty" }, "Nenhuma mensagem ainda."));
+    toBottom(open);
   }
-  open.notice.textContent = screen.ready
-    ? "Se a outra pessoa estiver offline, a mensagem espera por até 3 dias."
-    : "Sem chat agora: sem conexão, ou o servidor de vocês precisa ser atualizado.";
+  const friend = app.net.friends.find((f) => f.id === open.id);
+  if (friend) {
+    friend.unread = 0;
+    friend.last = screen.messages.at(-1) ?? null;
+  }
+  unreadSeen.set(open.id, 0);
+  open.notice.textContent = !screen.ready
+    ? "Sem chat agora: sem conexão, ou o servidor de vocês precisa ser atualizado."
+    : friend && !friend.online
+      ? "Offline: a mensagem espera por até 3 dias."
+      : "";
   open.input.disabled = open.send.disabled = !screen.ready;
   open.gif.hidden = !screen.gifs;
   open.gif.disabled = !screen.ready;
-  const friend = app.net.friends.find((f) => f.id === open.friend.id);
-  if (friend) friend.unread = 0;
-  unreadSeen.set(open.friend.id, 0);
+  renderDock();
   updateBadge();
 }
 
@@ -74,72 +197,207 @@ async function sendChat(content) {
   if (!open || open.sending) return false;
   open.sending = true;
   try {
-    await invoke("chat_send", { friend: open.friend.id, content });
+    await invoke("chat_send", { friend: open.id, content });
   } catch (error) {
     toast(error, true);
     return false;
   } finally {
     open.sending = false;
   }
+  open.stick = true;
   await loadChat();
-  open.log.scrollTop = open.log.scrollHeight;
   return true;
+}
+
+// Atalhos para quem está no controle ou não quer digitar.
+const GIF_SHORTCUTS = ["Oi", "Kkk", "Boa", "Bora", "Raiva", "Triste", "Amor", "Tchau"];
+// Respostas já vistas nesta abertura do app: o Klipy limita os pedidos por hora.
+const gifCache = new Map();
+
+function recentGifs() {
+  try {
+    return JSON.parse(localStorage.getItem("asterlink.gifs.recent")) || [];
+  } catch {
+    return [];
+  }
+}
+
+function rememberGif(item) {
+  const rest = recentGifs().filter((other) => other.url !== item.url);
+  localStorage.setItem("asterlink.gifs.recent", JSON.stringify([item, ...rest].slice(0, 18)));
 }
 
 function gifPanel() {
   const search = el("input", { class: "input", placeholder: "Search KLIPY", maxLength: 100, "data-key": "gif-query" });
+  const chips = el("div", { class: "gif-chips" });
   const grid = el("div", { class: "gif-grid" });
-  const more = button("Mais", () => load(page + 1), "ghost", { "data-key": "gif-more" });
+  const status = el("p", { class: "gif-status" });
+  // O que está na tela: a busca ("" são os em alta), ou os recentes.
+  let query = "";
+  let recents = false;
   let page = 1;
+  let hasNext = false;
+  let loading = false;
   let asked = 0;
-  async function load(next = 1) {
-    const mine = ++asked;
-    page = next;
-    if (next === 1) swap(grid, spinner());
-    const found = await call("gif_search", { query: search.value, page: next });
-    if (mine !== asked) return;
-    if (!found) return swap(grid);
-    const picks = found.items.map((item) => {
-      const pick = el(
-        "button",
-        {
-          type: "button",
-          title: item.title,
-          "aria-label": item.title || "GIF",
-          "data-key": `pick:${item.url}`,
-          onclick: async () => {
-            const gif = { url: item.url, preview: item.preview, width: item.width, height: item.height };
-            if (await sendChat({ text: "", gif })) chatOpen.panel.hidden = true;
-          },
+  let heights = [];
+  let timer = 0;
+
+  function tile(item) {
+    const gif = { url: item.url, preview: item.preview, width: item.width, height: item.height };
+    const image = el("img", { src: item.preview, alt: "", loading: "lazy" });
+    // Cada GIF no seu formato, sem cortar as pontas.
+    if (item.width && item.height) image.style.aspectRatio = `${item.width} / ${item.height}`;
+    return el(
+      "button",
+      {
+        type: "button",
+        title: item.title,
+        "aria-label": item.title || "GIF",
+        "data-key": `pick:${item.url}`,
+        onclick: async () => {
+          if (!(await sendChat({ text: "", gif }))) return;
+          rememberGif({ ...gif, title: item.title });
+          chatOpen.gif.click();
+          chatOpen.input.focus();
         },
-        el("img", { src: item.preview, alt: "", loading: "lazy" }),
-      );
-      return pick;
-    });
-    if (next === 1) swap(grid, picks.length ? picks : el("p", { class: "muted" }, "Nada encontrado."));
-    else grid.append(...picks);
-    more.hidden = !found.has_next;
+      },
+      image,
+    );
   }
+
+  /** Cada um vai para a coluna mais baixa: o que já está na tela não se mexe. */
+  function place(items) {
+    for (const item of items) {
+      const column = heights.indexOf(Math.min(...heights));
+      grid.children[column].append(tile(item));
+      heights[column] += item.width && item.height ? item.height / item.width : 1;
+    }
+  }
+
+  function fill(items) {
+    heights = [0, 0, 0];
+    if (!items.length) return swap(grid, el("p", { class: "empty" }, "Nada encontrado."));
+    swap(grid, heights.map(() => el("div", { class: "gif-col" })));
+    place(items);
+  }
+
+  function drawChips() {
+    const chip = (label, on, run) =>
+      el("button", { type: "button", "aria-pressed": String(on), "data-key": `gif-chip:${label}`, onclick: run }, label);
+    swap(
+      chips,
+      chip("Em alta", !recents && !query, () => pick("")),
+      recentGifs().length ? chip("Recentes", recents, showRecents) : null,
+      GIF_SHORTCUTS.map((word) => chip(word, !recents && query === word, () => pick(word))),
+    );
+  }
+
+  function pick(word) {
+    search.value = word;
+    load(word);
+  }
+
+  function showRecents() {
+    clearTimeout(timer);
+    asked++;
+    recents = true;
+    loading = hasNext = false;
+    status.textContent = "";
+    search.value = "";
+    grid.scrollTop = 0;
+    drawChips();
+    fill(recentGifs());
+  }
+
+  async function load(word = search.value.trim(), next = 1) {
+    clearTimeout(timer);
+    const mine = ++asked;
+    query = word;
+    recents = false;
+    loading = true;
+    drawChips();
+    if (next === 1) {
+      grid.scrollTop = 0;
+      swap(grid, spinner());
+    }
+    status.textContent = next > 1 ? "Carregando mais..." : "";
+    const key = `${word.toLowerCase()}|${next}`;
+    const found = gifCache.get(key) ?? (await call("gif_search", { query: word, page: next }));
+    if (mine !== asked) return;
+    loading = false;
+    status.textContent = "";
+    if (!found) {
+      // Parar aqui: insistir só gastaria o limite de pedidos.
+      hasNext = false;
+      if (next === 1) swap(grid);
+      return;
+    }
+    gifCache.set(key, found);
+    page = next;
+    hasNext = found.has_next;
+    if (next === 1) fill(found.items);
+    else place(found.items);
+  }
+
+  grid.addEventListener("scroll", () => {
+    if (hasNext && !loading && grid.scrollHeight - grid.scrollTop - grid.clientHeight < 240) load(query, page + 1);
+  });
+  // Busca enquanto digita, esperando a pessoa parar.
+  search.addEventListener("input", () => {
+    clearTimeout(timer);
+    const word = search.value.trim();
+    if (word.length === 1 || word === query) return;
+    timer = setTimeout(() => load(word), 600);
+  });
   search.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
       load();
     }
   });
+
   const panel = el(
     "div",
     { class: "gif-panel", hidden: true },
-    el("div", { class: "row" }, search, button("Buscar", () => load(), "", { "data-key": "gif-search" })),
+    search,
+    chips,
     grid,
-    el("div", { class: "row" }, more, el("small", { class: "muted" }, "Powered by KLIPY")),
+    status,
+    el("small", { class: "gif-credit" }, "Powered by KLIPY"),
   );
-  return { panel, search, load };
+  return { panel, search, load: () => (recents ? showRecents() : load(query)) };
+}
+
+function chatOptions() {
+  const friend = app.net.friends.find((f) => f.id === chatOpen?.id);
+  if (!friend) return;
+  const show = el("input", {
+    type: "checkbox",
+    class: "switch",
+    checked: !gifsHidden(),
+    "data-key": "gifs-show",
+    onchange: () => {
+      localStorage.setItem("asterlink.gifs", show.checked ? "on" : "off");
+      loadChat();
+    },
+  });
+  modal(friend.name, el("label", { class: "chat-option" }, "Mostrar GIFs", show), (close) => [
+    button("Apagar conversa", () => confirmBox("Apagar conversa", `As mensagens com ${friend.name} saem deste PC.`, "Apagar", async () => {
+      await call("chat_clear", { friend: friend.id });
+      friend.last = null;
+      openChat(friend);
+    }), "ghost"),
+    button("Fechar", close, "ghost"),
+  ]);
 }
 
 function openChat(friend) {
+  closeModal?.();
   const log = el("div", { class: "chat-log" });
-  const notice = el("p", { class: "muted small" });
-  const input = el("input", { class: "input grow", placeholder: "Mensagem", maxLength: 2000, "data-key": "chat-text" });
+  const list = el("div", { class: "threads" });
+  const head = el("div", { class: "head-who" });
+  const notice = el("p", { class: "notice-line" });
+  const input = el("input", { class: "input", placeholder: `Mensagem para ${friend.name}`, maxLength: 2000, "data-key": "chat-text" });
   const submit = async () => {
     const text = input.value.trim();
     if (!text) return;
@@ -152,53 +410,59 @@ function openChat(friend) {
       submit();
     }
   });
-  const send = button("Enviar", submit, "primary", { "data-key": "chat-send" });
+  const send = el("button", { type: "button", class: "send", "data-key": "chat-send", "aria-label": "Enviar", title: "Enviar", onclick: submit }, glyph("send"));
   const gifs = gifPanel();
   const gif = button("GIF", () => {
     gifs.panel.hidden = !gifs.panel.hidden;
-    log.classList.toggle("short", !gifs.panel.hidden);
+    gif.setAttribute("aria-expanded", String(!gifs.panel.hidden));
     if (!gifs.panel.hidden) {
       gifs.load();
       gifs.search.focus();
     }
-  }, "", { "data-key": "chat-gif", hidden: true });
-  const show = el("input", {
-    type: "checkbox",
-    class: "switch",
-    checked: !gifsHidden(),
-    "data-key": "gifs-show",
-    onchange: () => {
-      localStorage.setItem("asterlink.gifs", show.checked ? "on" : "off");
-      loadChat();
-    },
-  });
-  const body = el(
-    "div",
-    { class: "chat" },
-    log,
-    gifs.panel,
-    el("div", { class: "row" }, input, gif, send),
-    notice,
-    el("label", { class: "row small muted" }, show, "Mostrar GIFs"),
+  }, "gif-toggle", { "data-key": "chat-gif", hidden: true });
+
+  chatOpen = { id: friend.id, log, list, head, notice, input, send, gif, panel: gifs.panel, stick: true };
+  const open = chatOpen;
+  log.addEventListener("scroll", () => (open.stick = log.scrollHeight - log.scrollTop - log.clientHeight < 40));
+  // Abrir o GIF ou mudar a janela encolhe a conversa: o fim continua à vista.
+  new ResizeObserver(() => toBottom(open)).observe(log);
+
+  dock().replaceChildren(
+    el("div", { class: "dock-list" }, el("h2", {}, "Conversas"), list),
+    el(
+      "div",
+      { class: "dock-talk" },
+      el(
+        "div",
+        { class: "dock-head" },
+        head,
+        iconAction("more", "Opções da conversa", chatOptions, "chat-options"),
+        el("button", { type: "button", class: "solo fold", "data-key": "chat-fold", "aria-label": "Recolher", title: "Recolher (Esc)", onclick: collapseChat }, el("span", { class: "chevron" })),
+      ),
+      log,
+      gifs.panel,
+      notice,
+      el("div", { class: "composer" }, el("div", { class: "write" }, input, gif), send),
+    ),
   );
-  modal(friend.name, body, (close) => [
-    button("Apagar conversa", () => confirmBox("Apagar conversa", `As mensagens com ${friend.name} saem deste PC.`, "Apagar", async () => {
-      await call("chat_clear", { friend: friend.id });
-      openChat(friend);
-    }), "ghost"),
-    button("Fechar", close, "ghost"),
-  ]);
-  chatOpen = { friend, log, notice, input, send, gif, panel: gifs.panel };
-  loadChat().then(() => input.focus());
+  renderDock();
+  loadChat().then(() => chatOpen === open && input.focus());
 }
 
-/** Chamado a cada mudança na rede: avisa do que chegou e atualiza a conversa. */
+window.addEventListener("resize", () => app.info && renderDock());
+
+/** Chamado a cada mudança na rede: avisa do que chegou e atualiza o painel. */
 function chatNews() {
   for (const friend of app.net.friends) {
     const before = unreadSeen.get(friend.id) ?? 0;
-    const showing = chatOpen?.log.isConnected && chatOpen.friend.id === friend.id;
-    if (app.networkReady && friend.unread > before && !showing) toast(`Nova mensagem de ${friend.name}.`);
+    const showing = chatOpen?.id === friend.id && !away();
+    if (app.networkReady && friend.unread > before) {
+      windowsNotice(friend.name, friend.last?.text || "GIF");
+      if (!showing) toast(`Nova mensagem de ${friend.name}.`);
+    }
     unreadSeen.set(friend.id, friend.unread);
   }
-  loadChat();
+  renderDock();
+  // Abrir a conversa marca como visto: com a janela guardada, ninguém viu.
+  if (!away()) loadChat();
 }

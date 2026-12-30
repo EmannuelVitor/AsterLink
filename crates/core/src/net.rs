@@ -5,7 +5,7 @@ use crate::direct::{Endpoint, GIVE_UP};
 use crate::card::Card;
 use crate::link::{pair_code, sha256, Identity};
 use crate::manager::{self, InstallEnv};
-use crate::pack::{Pack, MAX_PACK_BYTES};
+use crate::pack::{Pack, PackMod, MAX_PACK_BYTES};
 use crate::profile::{Profile, LOCAL_DIR};
 use crate::server::{Client, Event};
 use crate::store::Index;
@@ -26,7 +26,7 @@ mod chat;
 mod party;
 
 pub use crate::server::Status;
-pub use modlink_proto::MAX_FRIENDS;
+pub use modlink_proto::{MAX_FRIENDS, MAX_PARTY};
 
 /// Maior arquivo que um amigo manda ao outro.
 const MAX_FILE: u64 = 200 * 1024 * 1024;
@@ -119,6 +119,10 @@ pub struct FriendView {
     pub card: Card,
     /// Mensagens do chat ainda não vistas.
     pub unread: u32,
+    /// A mensagem mais nova da conversa, para a prévia na tela.
+    pub last: Option<crate::chat::Message>,
+    /// Quantos modpacks o servidor diz que este amigo compartilha com a gente.
+    pub slots: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -322,6 +326,8 @@ impl Node {
             online: false,
             card: Card::default(),
             unread: 0,
+            last: None,
+            slots: 0,
             id,
         })
     }
@@ -345,26 +351,34 @@ impl Node {
     }
 
     pub fn friends(&self) -> Vec<FriendView> {
-        let view = |id: &str, name: String, online| FriendView {
-            code: pair_code(self.id(), id),
-            id: id.to_string(),
-            name,
-            online,
-            card: self.friend_card(id),
-            unread: self.unread(id),
+        let view = |id: &str, name: String, online, slots| {
+            let mut history = self.inner.history(id);
+            FriendView {
+                code: pair_code(self.id(), id),
+                id: id.to_string(),
+                name,
+                online,
+                card: self.friend_card(id),
+                unread: history.unread,
+                last: history.messages.pop(),
+                slots,
+            }
         };
         if self.status() == Status::Online {
             let current = self.inner.client().view();
             current
                 .friends
                 .iter()
-                .map(|f| view(&f.id, self.inner.open_name(&f.id, &f.name), f.online))
+                .map(|f| {
+                    let name = self.inner.open_name(&f.id, &f.name);
+                    view(&f.id, name, f.online, f.slots.len())
+                })
                 .collect()
         } else {
             let book = self.inner.book.lock().unwrap();
             book.known
                 .iter()
-                .map(|f| view(&f.id, f.name.clone(), false))
+                .map(|f| view(&f.id, f.name.clone(), false, 0))
                 .collect()
         }
     }
@@ -396,6 +410,8 @@ impl Node {
                 online: false,
                 card: Card::default(),
                 unread: 0,
+                last: None,
+                slots: 0,
                 id: id.clone(),
             })
             .collect()
@@ -652,7 +668,7 @@ impl Node {
                 let info = PackInfo {
                     slot: slot.slot.clone(),
                     game_id: wrap.game_id.clone(),
-                    profile: clean_name(&wrap.profile),
+                    profile: profile_title(&wrap.profile),
                     revision: wrap.revision.clone(),
                     mods: wrap.mods,
                 };
@@ -737,27 +753,11 @@ impl Node {
         if waiting {
             return Ok(None);
         }
-        let Reply::Pack { generation, pack } = self.inner.client().request(ClientMsg::Fetch {
-            owner: follow.owner.clone(),
-            slot: follow.slot.clone(),
-        })?
-        else {
-            bail!("resposta inesperada");
-        };
-        if generation != wrap.generation {
-            bail!("o modpack mudou agora há pouco; tente de novo");
-        }
-        let key = key_from_hex(&wrap.key)?;
-        let context = pack_context(&follow.owner, &follow.slot, generation);
-        let plain = open(&key, &pack, &context)?;
-        if sha256(&plain) != wrap.revision {
-            bail!("o modpack chegou diferente do anunciado");
-        }
-        let pack: Pack = serde_json::from_slice(&plain)?;
+        let pack = self.fetch_pack(&follow.owner, &follow.slot, &wrap)?;
         let index = index(&pack);
         let (owner, slot) = (follow.owner.clone(), follow.slot.clone());
         let friend = |full_name: &str| self.fetch_file(&owner, &slot, full_name);
-        follow.generation = generation;
+        follow.generation = wrap.generation;
         let report = sync::apply(
             env,
             index.as_deref(),
@@ -779,6 +779,35 @@ impl Node {
             pending.insert(name, state);
         }
         Ok(Some(report))
+    }
+
+    /// Os mods de um modpack de amigo, para olhar antes de seguir.
+    pub fn pack_mods(&self, friend: &str, slot: &str) -> Result<Vec<PackMod>> {
+        let (_, wrap) = self
+            .wraps(friend)?
+            .into_iter()
+            .find(|(p, _)| p.slot == slot)
+            .ok_or_else(|| anyhow!("esse modpack não está mais compartilhado"))?;
+        Ok(self.fetch_pack(friend, slot, &wrap)?.mods)
+    }
+
+    fn fetch_pack(&self, owner: &str, slot: &str, wrap: &Wrap) -> Result<Pack> {
+        let Reply::Pack { generation, pack } = self.inner.client().request(ClientMsg::Fetch {
+            owner: owner.to_string(),
+            slot: slot.to_string(),
+        })?
+        else {
+            bail!("resposta inesperada");
+        };
+        if generation != wrap.generation {
+            bail!("o modpack mudou agora há pouco; tente de novo");
+        }
+        let key = key_from_hex(&wrap.key)?;
+        let plain = open(&key, &pack, &pack_context(owner, slot, generation))?;
+        if sha256(&plain) != wrap.revision {
+            bail!("o modpack chegou diferente do anunciado");
+        }
+        Ok(serde_json::from_slice(&plain)?)
     }
 
     /// Esquece a espera: a próxima `sync` tenta tudo de novo.
@@ -1054,6 +1083,7 @@ impl Inner {
             Body::PartyInvite { .. }
             | Body::PartyStep { .. }
             | Body::PartyState { .. }
+            | Body::PartyMods { .. }
             | Body::PartyEnd { .. } => self.party_signal(&from, body),
             Body::Answer { transfer, .. } | Body::Refuse { transfer, .. } => {
                 self.deliver(&from, transfer, Incoming::Signal(body));
@@ -1238,7 +1268,9 @@ impl Inner {
                 if relay {
                     bail!("o perfil só vai direto de um PC ao outro");
                 }
-                let card = serde_json::to_vec(&self.my_card())?;
+                let mut card = self.my_card();
+                card.app = env!("CARGO_PKG_VERSION").into();
+                let card = serde_json::to_vec(&card)?;
                 Ok(if sha256(&card) == *have { Vec::new() } else { card })
             }
             Want::Probe { size } => {
@@ -1357,6 +1389,11 @@ fn safe_id(id: &str) -> bool {
         && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// Nome de perfil vindo de outro PC, com o mesmo limite de quando o app cria um.
+fn profile_title(name: &str) -> String {
+    crate::paths::clean_profile_name(name).unwrap_or_else(|| "Sem nome".into())
+}
+
 fn clean_name(name: &str) -> String {
     let name: String = name.chars().filter(|c| !c.is_control()).take(40).collect();
     if name.trim().is_empty() {
@@ -1398,6 +1435,7 @@ mod tests {
             code: String::new(),
             members: Vec::new(),
             step: Step::Ready,
+            mods: None,
         });
         let state = |id: &str| Body::PartyState {
             party: id.into(),
@@ -1442,7 +1480,11 @@ mod tests {
         let want = Want::Card { have: String::new() };
         assert!(node.inner.wanted(&want, true).is_err());
         let sent = node.inner.wanted(&want, false).unwrap();
-        assert_eq!(serde_json::from_slice::<Card>(&sent).unwrap(), Card::default());
+        let expected = Card {
+            app: env!("CARGO_PKG_VERSION").into(),
+            ..Card::default()
+        };
+        assert_eq!(serde_json::from_slice::<Card>(&sent).unwrap(), expected);
         let same = Want::Card { have: sha256(&sent) };
         assert!(
             node.inner.wanted(&same, false).unwrap().is_empty(),

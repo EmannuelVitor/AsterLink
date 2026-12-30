@@ -1,14 +1,16 @@
 //! Comandos chamados pela tela. Todos rodam fora da thread da janela.
 
+use crate::desktop;
+use crate::health;
 use crate::state::AppState;
 use anyhow::{anyhow, bail, Context};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
-use modlink_core::catalog::{Catalog, Game};
+use modlink_core::catalog::{Catalog, Game, Loader};
 use modlink_core::manager::{self, Outcome, Recipe};
 use modlink_core::card::Card;
-use modlink_core::net::{FriendRequest, FriendView, PackInfo, Probe, Status};
-use modlink_core::pack::Pack;
+use modlink_core::net::{FriendRequest, FriendView, PackInfo, Probe, Status, MAX_FRIENDS, MAX_PARTY};
+use modlink_core::pack::{Pack, PackMod};
 use modlink_core::profile::{self, InstalledMod, Profile};
 use modlink_core::store::{version_key, Page, Query, Want};
 use modlink_core::sync::{Follow, Report};
@@ -18,7 +20,8 @@ use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
-use tauri::{AppHandle, State};
+use std::time::SystemTime;
+use tauri::{AppHandle, Manager, State};
 
 type Reply<T> = Result<T, String>;
 
@@ -52,6 +55,10 @@ pub struct AppInfo {
     server_url: String,
     network_error: Option<String>,
     steam_found: bool,
+    tray: bool,
+    notify: bool,
+    max_friends: usize,
+    max_party: usize,
 }
 
 #[tauri::command(async)]
@@ -64,7 +71,37 @@ pub fn get_state(app: AppHandle, state: State<AppState>) -> AppInfo {
         server_url: settings.server_url,
         network_error: state.network.as_ref().err().cloned(),
         steam_found: detect::steam_root().is_some(),
+        tray: settings.tray,
+        notify: settings.notify,
+        max_friends: MAX_FRIENDS,
+        max_party: MAX_PARTY,
     }
+}
+
+#[tauri::command(async)]
+pub fn set_preferences(app: AppHandle, state: State<AppState>, tray: bool, notify: bool) -> Reply<()> {
+    {
+        let mut settings = state.settings.lock().unwrap();
+        settings.tray = tray;
+        settings.notify = notify;
+    }
+    desktop::show_tray(&app, tray);
+    state.save_settings().map_err(text)
+}
+
+/// Aviso do Windows. Com a janela na frente, o aviso de dentro do app basta.
+#[tauri::command(async)]
+pub fn notify(app: AppHandle, state: State<AppState>, title: String, body: String) -> Reply<()> {
+    if !state.settings.lock().unwrap().notify {
+        return Ok(());
+    }
+    let focused = app
+        .get_webview_window("main")
+        .is_some_and(|w| w.is_focused().unwrap_or(false));
+    if focused {
+        return Ok(());
+    }
+    desktop::toast(&app, &title, &body).map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]
@@ -420,7 +457,24 @@ pub fn launch_game(
         launch::arguments(&info.loader, &app.dir, false)
     };
     args.extend(extra);
-    launch::start(&steam, &app.appid, &args)
+    let since = SystemTime::now();
+    launch::start(&steam, &app.appid, &args)?;
+    // Só o BepInEx tem um registro que sabemos ler.
+    if modded && info.loader == Loader::BepInEx {
+        health::watch(
+            state,
+            health::Launched {
+                game: game.into(),
+                profile: profile.name.clone(),
+                profile_dir: profile.dir.clone(),
+                exe_names: info.exe_names.clone(),
+                since,
+            },
+        );
+    } else {
+        health::forget(state);
+    }
+    Ok(())
 }
 
 #[tauri::command(async)]
@@ -556,6 +610,12 @@ pub fn probe(state: State<AppState>, friend: String) -> Reply<Probe> {
 #[tauri::command(async)]
 pub fn friend_packs(state: State<AppState>, friend: String) -> Reply<Vec<PackInfo>> {
     state.network().map_err(text)?.remote_packs(&friend).map_err(text)
+}
+
+/// Os mods de um modpack de amigo, para olhar antes de seguir.
+#[tauri::command(async)]
+pub fn friend_mods(state: State<AppState>, friend: String, slot: String) -> Reply<Vec<PackMod>> {
+    state.network().map_err(text)?.pack_mods(&friend, &slot).map_err(text)
 }
 
 #[derive(Serialize)]

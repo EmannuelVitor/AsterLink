@@ -7,6 +7,7 @@ use modlink_core::catalog::Catalog;
 use modlink_core::chat::{Content, Gif};
 use modlink_core::http::Fetch;
 use modlink_core::manager::{self, InstallEnv};
+use modlink_core::modlog::ModReport;
 use modlink_core::net::{Config, Node, PackInfo, Status, MAX_FRIENDS};
 use modlink_core::pack;
 use modlink_core::party::{Invite, Step};
@@ -372,7 +373,8 @@ fn sem_servidor_nao_quebra() {
 }
 
 #[test]
-fn decimo_primeiro_amigo_e_recusado() {
+fn amigo_alem_do_limite_e_recusado() {
+    assert_eq!(MAX_FRIENDS, 50);
     let server = TestServer::start(0).unwrap();
     let tmp = tempfile::tempdir().unwrap();
     let host = Pc::new(tmp.path(), "host", &server);
@@ -637,6 +639,9 @@ fn falha_na_loja_tenta_de_novo() {
 
 fn card(phrase: &str) -> Card {
     Card {
+        app: String::new(),
+        cover: 2,
+        frame: 1,
         color: 2,
         phrase: phrase.into(),
         game: "R.E.P.O.".into(),
@@ -650,9 +655,14 @@ fn card_of(pc: &Pc, friend: &Pc) -> Card {
 
 /// Como o app faz de tempos em tempos.
 fn wait_card(pc: &Pc, friend: &Pc, expected: &Card) {
+    // No caminho o perfil ganha a versão do app de quem mandou.
+    let expected = Card {
+        app: env!("CARGO_PKG_VERSION").into(),
+        ..expected.clone()
+    };
     wait_until("o perfil chegar", || {
         pc.node.fetch_cards();
-        card_of(pc, friend) == *expected
+        card_of(pc, friend) == expected
     });
 }
 
@@ -676,7 +686,7 @@ fn perfil_vai_direto_e_fica_guardado() {
     drop(dono);
     wait_until("o dono sair", || !amigo.node.friends()[0].online);
     amigo.node.fetch_cards();
-    assert_eq!(amigo.node.friend_card(&id), card("segunda"));
+    assert_eq!(amigo.node.friend_card(&id).phrase, "segunda");
 }
 
 #[test]
@@ -967,6 +977,32 @@ fn step_seen_by(host: &Pc) -> Option<Step> {
 }
 
 #[test]
+fn o_anfitriao_fica_sabendo_do_mod_que_falhou_no_amigo() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo) = owner_and_friend(&server, tmp.path());
+    let invite = chamar(&dono, &amigo);
+    amigo.node.accept_party(&invite.party).unwrap();
+    wait_until("o anfitrião ver quem aceitou", || step_seen_by(&dono) == Some(Step::Preparing));
+    let seen = || dono.node.party().unwrap().members[0].mods.clone();
+    assert_eq!(seen(), None, "ainda não conferiu");
+
+    let report = ModReport {
+        failed: vec!["Quebrado 1.0 (erro ao carregar)".into()],
+        errored: vec!["x\u{7}".repeat(300)],
+    };
+    amigo.node.set_party_mods(report.clone());
+    wait_until("o anfitrião saber dos mods", || seen().is_some());
+    let got = seen().unwrap();
+    assert_eq!(got.failed, report.failed);
+    assert_eq!(got.errored, ["x".repeat(80)], "texto de fora chega limpo e curto");
+    assert_eq!(amigo.node.party().unwrap().mods, Some(got), "o amigo vê o que mandou");
+
+    dono.node.set_party_mods(ModReport::default());
+    assert_eq!(dono.node.party().unwrap().mods, Some(ModReport::default()));
+}
+
+#[test]
 fn party_convite_aceito_aparece_para_os_dois() {
     let server = TestServer::start(0).unwrap();
     let tmp = tempfile::tempdir().unwrap();
@@ -1106,6 +1142,48 @@ fn unread(of: &Pc, friend: &str) -> u32 {
 }
 
 #[test]
+fn da_para_ver_o_que_vem_no_modpack_antes_de_seguir() {
+    let tmp = tempfile::tempdir().unwrap();
+    let server = TestServer::start(0).unwrap();
+    let (dono, amigo) = (
+        Pc::new(tmp.path(), "dono", &server),
+        Pc::new(tmp.path(), "amigo", &server),
+    );
+    friends(&amigo, &dono);
+    assert_eq!(amigo.node.friends()[0].slots, 0, "nada compartilhado");
+    Profile::create(&dono.data, "REPO", "Turma").unwrap();
+    local_mod(&dono);
+    dono.publish("Turma");
+    wait_until("o modpack aparecer", || !amigo.packs(&dono).is_empty());
+    assert_eq!(amigo.node.friends()[0].slots, 1);
+
+    let slot = amigo.packs(&dono).remove(0).slot;
+    let mods = amigo.node.pack_mods(dono.node.id(), &slot).unwrap();
+    assert_eq!(mods.len(), 1);
+    assert!(mods[0].local, "mod de fora da Thunderstore vem marcado");
+    assert_eq!(amigo.packs(&dono).len(), 1);
+    assert!(modlink_core::profile::list(&amigo.data, "REPO").is_empty(), "olhar não segue");
+}
+
+#[test]
+fn o_nome_do_modpack_chega_inteiro_no_amigo() {
+    let tmp = tempfile::tempdir().unwrap();
+    let server = TestServer::start(0).unwrap();
+    let (dono, amigo) = (
+        Pc::new(tmp.path(), "dono", &server),
+        Pc::new(tmp.path(), "amigo", &server),
+    );
+    friends(&amigo, &dono);
+    // 48 letras: o maior nome de perfil que o app deixa criar.
+    let name = "Noite do terror com nome comprido de verdade 123";
+    assert_eq!(name.chars().count(), 48);
+    Profile::create(&dono.data, "REPO", name).unwrap();
+    dono.publish(name);
+    wait_until("o modpack aparecer", || !amigo.packs(&dono).is_empty());
+    assert_eq!(amigo.packs(&dono)[0].profile, name);
+}
+
+#[test]
 fn chat_chega_com_o_amigo_desligado_e_sai_do_servidor() {
     let tmp = tempfile::tempdir().unwrap();
     let server = TestServer::start(0).unwrap();
@@ -1139,6 +1217,31 @@ fn chat_chega_com_o_amigo_desligado_e_sai_do_servidor() {
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(texts(&beto, &ana_id), ["oi, beto"]);
     assert_eq!(unread(&beto, &ana_id), 0);
+}
+
+#[test]
+fn a_lista_de_amigos_traz_a_ultima_mensagem_sem_marcar_como_vista() {
+    let tmp = tempfile::tempdir().unwrap();
+    let server = TestServer::start(0).unwrap();
+    let (ana, beto) = (
+        Pc::new(tmp.path(), "ana", &server),
+        Pc::new(tmp.path(), "beto", &server),
+    );
+    friends(&ana, &beto);
+    let ana_id = ana.node.id().to_string();
+    let last = |of: &Pc, friend: &str| {
+        let friends = of.node.friends();
+        let message = friends.iter().find(|f| f.id == friend).unwrap().last.clone();
+        message.map(|m| (m.text, m.mine))
+    };
+    assert_eq!(last(&beto, &ana_id), None);
+
+    say(&ana, &beto, "um");
+    say(&ana, &beto, "dois");
+    wait_until("as duas chegarem", || unread(&beto, &ana_id) == 2);
+    assert_eq!(last(&beto, &ana_id), Some(("dois".into(), false)));
+    assert_eq!(last(&ana, beto.node.id()), Some(("dois".into(), true)));
+    assert_eq!(unread(&beto, &ana_id), 2);
 }
 
 #[test]

@@ -4,9 +4,12 @@
 use std::net::SocketAddr;
 use serde::{Deserialize, Serialize};
 
-pub const MAX_FRIENDS: usize = 10;
+pub const MAX_FRIENDS: usize = 50;
+/// Convidados numa party. Cada mudança é contada a todos, e acima disso os
+/// avisos estourariam o teto de mensagens por minuto.
+pub const MAX_PARTY: usize = 10;
 pub const MAX_SHARED: usize = 10;
-pub const MAX_PENDING: usize = 10;
+pub const MAX_PENDING: usize = 50;
 /// Modpack cifrado e em base64: 8 MB de conteúdo crescem um terço.
 pub const MAX_PACK_TEXT: usize = 11_200_000;
 pub const MAX_MESSAGE: usize = 12 * 1024 * 1024;
@@ -191,6 +194,19 @@ pub enum Body {
         members: Vec<PartyMember>,
     },
     PartyEnd { party: String },
+    /// Do convidado para o anfitrião: o que o registro dos mods dele mostrou.
+    /// Versões antigas não conhecem e deixam passar.
+    PartyMods { party: String, report: ModReport },
+}
+
+/// Nomes dos mods com problema. Nada do texto do registro viaja.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModReport {
+    /// Não carregaram, cada um com o motivo.
+    pub failed: Vec<String>,
+    /// Carregaram e depois escreveram erro.
+    pub errored: Vec<String>,
 }
 
 /// Como cada um está numa party.

@@ -2,7 +2,8 @@
 //! O anfitrião é quem manda; nada disso vai para o disco.
 
 use super::{clean_name, safe_id, Inner, Node, Shared};
-use crate::party::{clean_code, Invite, Member, Party, PartyMember, Step};
+use crate::modlog;
+use crate::party::{clean_code, Invite, Member, ModReport, Party, PartyMember, Step};
 use anyhow::{anyhow, bail, Result};
 use modlink_proto::*;
 
@@ -92,6 +93,7 @@ impl Node {
             code: String::new(),
             members: Vec::new(),
             step: Step::Ready,
+            mods: None,
         });
         drop(parties);
         (inner.on_change)();
@@ -123,7 +125,7 @@ impl Node {
             bail!("o modpack ainda não foi publicado; feche o jogo e tente de novo");
         }
         let others = party.members.iter().filter(|m| m.id != friend);
-        if others.filter(|m| m.step != Step::Left).count() >= MAX_FRIENDS {
+        if others.filter(|m| m.step != Step::Left).count() >= MAX_PARTY {
             bail!("a party está cheia");
         }
         let invite = Body::PartyInvite {
@@ -141,6 +143,7 @@ impl Node {
                 id: friend.into(),
                 name,
                 step: Step::Invited,
+                mods: None,
             });
         });
         let sent = inner.seal_body(friend, &invite).and_then(|body| {
@@ -184,6 +187,7 @@ impl Node {
                 code: String::new(),
                 members: Vec::new(),
                 step: Step::Preparing,
+                mods: None,
             };
             parties.current = Some(joined.clone());
             joined
@@ -222,6 +226,28 @@ impl Node {
         };
         if let Some((host, party)) = tell {
             inner.send_step(&host, &party, step);
+        }
+        (inner.on_change)();
+    }
+
+    /// O que o registro dos mods deste PC mostrou. Num convidado, o anfitrião
+    /// fica sabendo.
+    pub fn set_party_mods(&self, report: ModReport) {
+        let inner = &self.inner;
+        let report = modlog::clean(report);
+        let tell = {
+            let mut parties = inner.party.lock().unwrap();
+            let Some(current) = parties.current.as_mut() else {
+                return;
+            };
+            if current.mods.as_ref() == Some(&report) {
+                return;
+            }
+            current.mods = Some(report.clone());
+            (!current.hosting).then(|| (current.host.clone(), current.id.clone()))
+        };
+        if let Some((host, party)) = tell {
+            inner.send_body(&host, &Body::PartyMods { party, report });
         }
         (inner.on_change)();
     }
@@ -330,7 +356,7 @@ impl Inner {
                     host: from.into(),
                     host_name: self.open_name(from, &friend.name),
                     game_id,
-                    profile: clean_name(&profile),
+                    profile: super::profile_title(&profile),
                     slot,
                     temporary,
                     host_steam,
@@ -362,6 +388,19 @@ impl Inner {
                     });
                 }
             }
+            Body::PartyMods { party, report } => {
+                let report = modlog::clean(report);
+                let news = self.party.lock().unwrap().current.as_ref().is_some_and(|c| {
+                    c.members.iter().any(|m| m.id == from && m.mods.as_ref() != Some(&report))
+                });
+                if news {
+                    self.change_hosted(&party, |current| {
+                        for member in current.members.iter_mut().filter(|m| m.id == from) {
+                            member.mods = Some(report.clone());
+                        }
+                    });
+                }
+            }
             Body::PartyState {
                 party,
                 started,
@@ -379,11 +418,12 @@ impl Inner {
                 current.code = clean_code(&code);
                 current.members = members
                     .into_iter()
-                    .take(MAX_FRIENDS)
+                    .take(MAX_PARTY)
                     .map(|m| Member {
                         id: String::new(),
                         name: clean_name(&m.name),
                         step: m.step,
+                        mods: None,
                     })
                     .collect();
                 drop(parties);
@@ -420,7 +460,7 @@ impl Inner {
             match parties.current.as_ref() {
                 Some(c) if !c.hosting && !online(&c.host) => parties.current = None,
                 Some(c) if !c.hosting && again => {
-                    resend = Some((c.host.clone(), c.id.clone(), c.step));
+                    resend = Some((c.host.clone(), c.id.clone(), c.step, c.mods.clone()));
                     parties.resend = false;
                 }
                 Some(c) if c.hosting => {
@@ -441,8 +481,11 @@ impl Inner {
                 }
             });
         }
-        if let Some((host, party, step)) = resend {
+        if let Some((host, party, step, mods)) = resend {
             self.send_step(&host, &party, step);
+            if let Some(report) = mods {
+                self.send_body(&host, &Body::PartyMods { party, report });
+            }
         }
     }
 

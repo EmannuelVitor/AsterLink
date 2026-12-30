@@ -1,5 +1,6 @@
 //! Estado do app: configurações, catálogo, listas de mods e rede.
 
+use crate::health::Health;
 use crate::party::Run;
 use anyhow::{anyhow, Context, Result};
 use modlink_core::catalog::{Catalog, Game, SCHEMA_URL};
@@ -30,6 +31,12 @@ pub struct Settings {
     /// O último endereço que veio no instalador, para não passar por cima do
     /// que a pessoa mudar depois.
     pub installer_server: String,
+    /// Fechar a janela guarda o app na bandeja.
+    pub tray: bool,
+    /// Já avisamos uma vez para onde a janela vai.
+    pub tray_told: bool,
+    /// Avisos do Windows de mensagem, pedido e convite.
+    pub notify: bool,
     /// Pastas escolhidas à mão, quando a detecção não acha o jogo.
     pub game_dirs: HashMap<String, PathBuf>,
 }
@@ -45,6 +52,9 @@ impl Default for Settings {
             visible: true,
             server_url: String::new(),
             installer_server: String::new(),
+            tray: true,
+            tray_told: false,
+            notify: true,
             game_dirs: HashMap::new(),
         }
     }
@@ -81,6 +91,7 @@ pub struct AppState {
     /// Só uma alteração de perfil por vez.
     pub writing: Mutex<()>,
     pub party: Mutex<Run>,
+    pub health: Mutex<Health>,
 }
 
 fn data_dir() -> Result<PathBuf> {
@@ -143,6 +154,7 @@ impl AppState {
             update: Mutex::new(None),
             writing: Mutex::new(()),
             party: Mutex::default(),
+            health: Mutex::default(),
         };
         state.save_settings()?;
         Ok(state)
