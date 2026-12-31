@@ -46,8 +46,9 @@ pub fn install(
                 if requested.contains(name.as_str()) {
                     have.version != *version
                 } else {
-                    // Dependência: só atualiza, nunca volta a versão.
-                    crate::store::version_key(version) > crate::store::version_key(&have.version)
+                    // Dependência: só atualiza, nunca volta a versão. A que a
+                    // pessoa prendeu fica como está.
+                    !have.held && crate::store::version_key(version) > crate::store::version_key(&have.version)
                 }
             })
         })
@@ -73,10 +74,34 @@ pub fn install(
             dependencies: version.dependencies.clone(),
             files: Vec::new(),
             local: false,
+            held: false,
         };
         apply(ctx, profile, record, &zip)
             .with_context(|| format!("falha ao instalar {name}"))?;
         outcome.installed += 1;
+    }
+    Ok(outcome)
+}
+
+/// Instala a versão pedida de um mod (`None`: a mais nova). Uma versão antiga
+/// fica presa, para "Atualizar tudo" não desfazer a escolha.
+pub fn install_version(
+    ctx: &InstallEnv,
+    index: &Index,
+    profile: &mut Profile,
+    full_name: &str,
+    version: Option<&str>,
+    progress: &dyn Fn(usize, usize, &str),
+) -> Result<Outcome> {
+    let want = Want {
+        full_name: full_name.into(),
+        version: version.map(Into::into),
+    };
+    let outcome = install(ctx, index, profile, &[want], progress)?;
+    let latest = index.get(full_name).and_then(|p| p.latest());
+    if let Some(installed) = profile.mods.iter_mut().find(|m| m.full_name == full_name) {
+        installed.held = latest.is_some_and(|v| v.version_number != installed.version);
+        profile.save()?;
     }
     Ok(outcome)
 }
@@ -456,6 +481,50 @@ mod tests {
         recipe.mods = vec![("Me-Mod".into(), "1.0.0".into(), true)];
         assert!(build_profile(&ctx, &idx, tmp.path(), &recipe, &|_, _, _| {}).is_err());
         assert_eq!(crate::profile::list(tmp.path(), "REPO"), ["Turma"]);
+    }
+
+    #[test]
+    fn versao_escolhida_volta_e_fica_presa() {
+        let tmp = tempfile::tempdir().unwrap();
+        let catalog = sample();
+        let ctx = InstallEnv {
+            catalog: &catalog,
+            game: catalog.game("REPO").unwrap(),
+            fetch: &Fake,
+            cache: tmp.path().join("cache"),
+        };
+        let mut idx = Index::default();
+        idx.add_chunk(
+            r#"[{"full_name":"Me-Mod","name":"Mod","owner":"Me","versions":[
+            {"version_number":"2.0.0","download_url":"https://test/2"},
+            {"version_number":"1.0.0","download_url":"https://test/1"}]},
+            {"full_name":"Me-Outro","name":"Outro","owner":"Me","versions":[
+            {"version_number":"1.0.0","dependencies":["Me-Mod-2.0.0"],"download_url":"https://test/o"}]}]"#,
+        )
+        .unwrap();
+        let mut profile = Profile::create(tmp.path(), "REPO", "p").unwrap();
+        let want = |name: &str, version: Option<&str>| Want {
+            full_name: name.into(),
+            version: version.map(Into::into),
+        };
+        let none = |_: usize, _: usize, _: &str| {};
+
+        install_version(&ctx, &idx, &mut profile, "Me-Mod", Some("2.0.0"), &none).unwrap();
+        assert!(!profile.find("Me-Mod").unwrap().held, "a mais nova não prende");
+        install_version(&ctx, &idx, &mut profile, "Me-Mod", Some("1.0.0"), &none).unwrap();
+        let held = profile.find("Me-Mod").unwrap();
+        assert_eq!((held.version.as_str(), held.held), ("1.0.0", true));
+
+        // Outro mod pede a nova como dependência: a escolha da pessoa vale mais.
+        install(&ctx, &idx, &mut profile, &[want("Me-Outro", None)], &none).unwrap();
+        assert_eq!(profile.find("Me-Mod").unwrap().version, "1.0.0");
+        // A marca sobrevive a fechar o app.
+        let mut profile = Profile::open(tmp.path(), "REPO", "p").unwrap();
+        assert!(profile.find("Me-Mod").unwrap().held);
+        // Pedir a mais nova solta.
+        install_version(&ctx, &idx, &mut profile, "Me-Mod", None, &none).unwrap();
+        let free = profile.find("Me-Mod").unwrap();
+        assert_eq!((free.version.as_str(), free.held), ("2.0.0", false));
     }
 
     #[test]

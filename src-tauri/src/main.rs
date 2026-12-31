@@ -68,12 +68,18 @@ fn main() {
             commands::search,
             commands::refresh_mods,
             commands::install_mod,
+            commands::mod_versions,
             commands::update_all,
             commands::install_local,
             commands::uninstall,
             commands::set_enabled,
             commands::play,
             commands::import_code,
+            commands::export_code,
+            commands::config_files,
+            commands::config_open,
+            commands::config_save_values,
+            commands::config_save_text,
             commands::network,
             commands::my_code,
             commands::my_card,
@@ -86,6 +92,7 @@ fn main() {
             commands::friend_mods,
             commands::profile_info,
             commands::set_shared,
+            commands::set_community,
             commands::follow_pack,
             commands::stop_following,
             commands::set_auto_sync,
@@ -109,6 +116,7 @@ fn main() {
             chat::chat_open,
             chat::chat_send,
             chat::chat_clear,
+            chat::suggestions,
             chat::gif_search,
         ])
         .build(tauri::generate_context!())
@@ -121,4 +129,15 @@ fn main() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    /// Lançar uma versão sem escrever as novidades dela deixaria o aviso mudo.
+    #[test]
+    fn as_novidades_sao_as_desta_versao() {
+        let news = include_str!("../../ui/news.js");
+        let version = format!("version: \"{}\"", env!("CARGO_PKG_VERSION"));
+        assert!(news.contains(&version), "falta escrever as novidades em ui/news.js");
+    }
 }

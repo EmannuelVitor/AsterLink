@@ -252,6 +252,26 @@ impl Node {
         (inner.on_change)();
     }
 
+    /// Os mods mudaram ou o jogo vai abrir de novo: a conferência anterior sai
+    /// da tela, aqui e no anfitrião.
+    pub fn clear_party_mods(&self) {
+        let inner = &self.inner;
+        let tell = {
+            let mut parties = inner.party.lock().unwrap();
+            let Some(current) = parties.current.as_mut() else {
+                return;
+            };
+            if current.mods.take().is_none() {
+                return;
+            }
+            (!current.hosting).then(|| (current.host.clone(), current.id.clone()))
+        };
+        if let Some((host, party)) = tell {
+            inner.send_body(&host, &Body::PartyModsCleared { party });
+        }
+        (inner.on_change)();
+    }
+
     /// Anfitrião: os convidados já podem abrir o jogo, ou voltam a esperar.
     pub fn set_party_started(&self, started: bool) {
         if let Some(party) = self.party() {
@@ -317,6 +337,9 @@ impl Inner {
 
     /// Muda a party que este PC criou e conta aos convidados.
     fn change_hosted(&self, party: &str, change: impl FnOnce(&mut Party)) {
+        // Sem a fila, a foto antiga de uma linha passa na frente da nova de outra
+        // e o convidado fica esperando.
+        let order = self.party_order.lock().unwrap();
         let messages = {
             let mut parties = self.party.lock().unwrap();
             let current = parties.current.as_mut();
@@ -329,6 +352,7 @@ impl Inner {
         for (friend, body) in messages {
             self.send_body(&friend, &body);
         }
+        drop(order);
         (self.on_change)();
     }
 
@@ -397,6 +421,18 @@ impl Inner {
                     self.change_hosted(&party, |current| {
                         for member in current.members.iter_mut().filter(|m| m.id == from) {
                             member.mods = Some(report.clone());
+                        }
+                    });
+                }
+            }
+            Body::PartyModsCleared { party } => {
+                let had = self.party.lock().unwrap().current.as_ref().is_some_and(|c| {
+                    c.members.iter().any(|m| m.id == from && m.mods.is_some())
+                });
+                if had {
+                    self.change_hosted(&party, |current| {
+                        for member in current.members.iter_mut().filter(|m| m.id == from) {
+                            member.mods = None;
                         }
                     });
                 }

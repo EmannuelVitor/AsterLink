@@ -4,6 +4,8 @@ pub mod card;
 pub mod catalog;
 pub mod chat;
 pub mod code;
+pub mod community;
+pub mod config;
 pub mod detect;
 mod direct;
 pub mod http;

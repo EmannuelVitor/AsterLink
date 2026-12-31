@@ -39,9 +39,23 @@ O perfil seguido atualiza sozinho quando o do amigo muda. Em **Meus mods** dá p
 
 O perfil seguido fica igual ao do dono: mods, versões, ligado ou desligado e configurações. Ele confere a cada 15 segundos e antes de jogar. Para mexer nele, use **Parar de seguir**. Com o jogo aberto, a atualização espera.
 
+### Modpacks e mods
+
+- Em **Seus modpacks** dá para criar um modpack, abrir, renomear, duplicar e apagar. O menu ao lado mostra só os de um jogo.
+- **Exportar código** gera um código do r2modman, para quem não usa o AsterLink. A lista de mods e as configurações ficam no servidor da Thunderstore, e quem tiver o código baixa. Mods instalados de um `.zip` não vão junto.
+- Em **Meus mods** há busca, e **Versão** instala uma versão anterior de um mod. Ela fica presa: **Atualizar tudo** não mexe nela.
+- **Configurações dos mods** edita os arquivos do BepInEx, criados na primeira vez que o jogo abre com os mods. Salve com o jogo fechado.
+- **Buscar mods** filtra por categoria.
+
+### Modpack comunitário
+
+Para um modpack que o grupo monta junto, o dono abre a aba **Perfil** do jogo, clica em **Convidar amigos** e marca quem pode mexer. O convidado clica em **Seguir** em **Modpacks dos amigos**, se ainda não seguia, e passa a poder pôr, tirar e trocar a versão dos mods. Ligar e desligar mod, instalar um `.zip` e editar configurações continuam só com o dono.
+
+A mudança aparece na hora para quem fez, e vale para todos depois que o app do dono a aplica, com o app aberto e o jogo fechado. Enquanto isso, a tela do convidado diz quantas estão esperando. O pedido espera no servidor por até 3 dias, como uma mensagem do chat, e o app de quem pediu manda de novo se não vier a confirmação. Dono e convidados precisam de uma versão do app que tenha essa função.
+
 ### Party
 
-Na tela do jogo, **Criar party** chama os amigos que estão online. Quem entra ganha um perfil igual ao seu. Quando você clica em **Jogar**, o app confere os seus mods; se carregaram sem erro, o jogo abre no PC de cada um. Se algum falhou, os convidados seguem esperando até você corrigir ou usar **Chamar assim mesmo**.
+Na tela do jogo, **Criar party** chama os amigos que estão online. Quem entra ganha um perfil igual ao seu. Quando você clica em **Jogar**, o app confere os seus mods; se todos carregaram, o jogo abre no PC de cada um. Se algum não carregou, os convidados seguem esperando até você corrigir ou usar **Chamar assim mesmo**. Mod que só registrou erro aparece como aviso e não segura ninguém.
 
 Para entrar sozinho na sua sala, o app pergunta à Steam instalada onde você está (os dois precisam ser amigos na Steam). É um uso não oficial, que uma atualização da Steam pode quebrar. O jeito de entrar varia por jogo:
 
@@ -52,7 +66,7 @@ Se nada disso funcionar, o anfitrião escreve o código da sala e ele aparece pa
 
 ### Mods que não carregam
 
-Com o jogo aberto, o app lê o registro do BepInEx e diz o nome do mod que não carregou ou deu erro. Numa party, o anfitrião também fica sabendo. Se um mod do convidado não carregou, a entrada automática dele para, e o botão **Entrar na sala** continua valendo.
+Com o jogo aberto, o app lê o registro do BepInEx e diz o nome do mod que não carregou ou deu erro. Numa party, o anfitrião também fica sabendo. Se um mod do convidado não carregou, a entrada automática dele para, e o botão **Entrar na sala** continua valendo. Na tela da party, o aviso sai sozinho quando os mods do modpack mudam ou o jogo é aberto de novo.
 
 ### Quem está jogando
 
@@ -65,6 +79,8 @@ Fechar a janela deixa o app na bandeja do Windows, avisando de mensagens, pedido
 ### Chat
 
 Em **Amigos → Conversar**. A mensagem sai cifrada do seu PC e, se o amigo estiver fora, espera no servidor por até **3 dias**; depois de entregue (ou vencido o prazo) é apagada. O histórico fica só no PC de cada um.
+
+Para sugerir um mod, use o avião de papel em **Buscar mods** ou em **Meus mods**. Ele chega na conversa como um cartão, e o amigo escolhe em qual modpack instalar. Os mods sugeridos também aparecem no alto de **Buscar mods**, em **Sugeridos por amigos**.
 
 Os GIFs vêm do Klipy. Dá para marcar favoritos e separar em categorias, guardados só no seu PC. O dono do servidor cria uma chave gratuita em [partner.klipy.com](https://partner.klipy.com) e a guarda nele (`npx wrangler secret put KLIPY_KEY`); o passo a passo está no [guia do servidor](docs/guia/ASTERLINK-servidor-proprio.pdf). Sem chave, o chat é só texto.
 
@@ -95,7 +111,7 @@ A identidade fica em `%APPDATA%\AsterLink\identity.key`. Ela não passa para um 
 
 ## O que ainda não tem
 
-Editor de configurações, Epic, Xbox, Linux e carregadores além de BepInEx e Lovely.
+Epic, Xbox, Linux e carregadores além de BepInEx e Lovely.
 
 ## Compilar
 

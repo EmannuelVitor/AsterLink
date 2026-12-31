@@ -9,6 +9,11 @@ pub const MAX_DOWNLOAD: u64 = 1024 * 1024 * 1024;
 /// Permite trocar a rede por dados fixos nos testes.
 pub trait Fetch {
     fn get(&self, url: &str) -> Result<Vec<u8>>;
+
+    /// Só a rede de verdade (e o teste do envio) precisa disto.
+    fn post(&self, url: &str, _content_type: &str, _body: &[u8]) -> Result<Vec<u8>> {
+        bail!("envio não disponível: {url}")
+    }
 }
 
 pub struct Http {
@@ -46,6 +51,21 @@ impl Fetch for Http {
             bail!("arquivo grande demais: {url}");
         }
         Ok(body)
+    }
+
+    fn post(&self, url: &str, content_type: &str, body: &[u8]) -> Result<Vec<u8>> {
+        if !url.starts_with("https://") {
+            bail!("endereço recusado (não é https): {url}");
+        }
+        let sent = self.agent.post(url).set("Content-Type", content_type).send_bytes(body);
+        let response = match sent {
+            Err(ureq::Error::Status(429, _)) => bail!("muitas tentativas seguidas; espere um pouco"),
+            other => other.with_context(|| format!("falha ao enviar para {url}"))?,
+        };
+        // A resposta é curta: o código.
+        let mut reply = Vec::new();
+        response.into_reader().take(64 * 1024).read_to_end(&mut reply)?;
+        Ok(reply)
     }
 }
 

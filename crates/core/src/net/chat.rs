@@ -2,7 +2,7 @@
 //! no máximo 3 dias e fica guardado só no PC de cada um.
 
 use super::*;
-use crate::chat::{Content, History, Message};
+use crate::chat::{Content, History, Message, Suggested};
 use crate::klipy;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -15,7 +15,7 @@ fn now_ms() -> u64 {
 }
 
 /// O número da mensagem entra na conta: o servidor não troca uma pela outra.
-fn chat_context(from: &str, to: &str, id: &str) -> String {
+pub(super) fn chat_context(from: &str, to: &str, id: &str) -> String {
     format!("{}|{id}", context("chat", from, to))
 }
 
@@ -32,6 +32,11 @@ impl Node {
     }
 
     pub fn send_message(&self, friend: &str, content: Content) -> Result<Message> {
+        // Pedido de modpack tem caminho próprio (`change`).
+        let content = Content {
+            change: None,
+            ..content
+        };
         let content = content
             .clean()
             .ok_or_else(|| anyhow!("escreva alguma coisa"))?;
@@ -63,6 +68,7 @@ impl Node {
             at_ms: now_ms(),
             text: content.text,
             gif: content.gif,
+            suggestion: content.suggestion,
         };
         self.inner.record(friend, message.clone())?;
         Ok(message)
@@ -70,6 +76,33 @@ impl Node {
 
     pub fn conversation(&self, friend: &str) -> Vec<Message> {
         self.inner.history(friend).messages
+    }
+
+    /// Os mods deste jogo que amigos sugeriram, o mais recente primeiro. Sai
+    /// das conversas: apagar a conversa apaga a sugestão.
+    pub fn suggestions(&self, game_id: &str) -> Vec<Suggested> {
+        let mut got: Vec<(u64, String, String)> = Vec::new();
+        for friend in self.friends() {
+            for message in self.inner.history(&friend.id).messages {
+                if let Some(s) = message.suggestion.filter(|s| !message.mine && s.game == game_id) {
+                    got.push((message.at_ms, s.full_name, friend.name.clone()));
+                }
+            }
+        }
+        got.sort_by_key(|g| std::cmp::Reverse(g.0));
+        let mut listed: Vec<Suggested> = Vec::new();
+        for (at_ms, full_name, name) in got {
+            match listed.iter_mut().find(|s| s.full_name == full_name) {
+                Some(entry) if !entry.from.contains(&name) => entry.from.push(name),
+                Some(_) => {}
+                None => listed.push(Suggested {
+                    full_name,
+                    from: vec![name],
+                    at_ms,
+                }),
+            }
+        }
+        listed
     }
 
     pub fn mark_read(&self, friend: &str) -> Result<()> {
@@ -148,12 +181,21 @@ impl Inner {
                 continue;
             }
             if let Some(content) = self.open_letter(&letter).filter(|_| safe_id(&letter.id)) {
+                if let Some(change) = content.change {
+                    // Só confirma o que ficou guardado.
+                    if self.keep_change(&letter.from, change).is_ok() {
+                        news = true;
+                        got.push((letter.from, letter.id));
+                    }
+                    continue;
+                }
                 let message = Message {
                     id: letter.id.clone(),
                     mine: false,
                     at_ms: now_ms().saturating_sub(letter.age_ms.min(MAIL_TTL_MS)),
                     text: content.text,
                     gif: content.gif,
+                    suggestion: content.suggestion,
                 };
                 match self.record(&letter.from, message) {
                     Ok(added) => news |= added,

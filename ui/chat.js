@@ -33,11 +33,14 @@ const threads = () =>
 const face = (friend) =>
   el("span", { class: `face ${friend.online ? "online" : ""}` }, portrait(friend));
 
-const previewText = (last) => `${last.mine ? "Você: " : ""}${last.text || "GIF"}`;
+const previewText = (last) =>
+  last.text ? `${last.mine ? "Você: " : ""}${last.text}` : last.mine ? "Você mandou um GIF" : "Mandou um GIF";
+const lastWhen = (last) => (!last ? "" : sameDay(last.at_ms, Date.now()) ? clockTime(last.at_ms) : shortDate(last.at_ms));
+const presence = (friend) => (friend.online ? "Online" : "Offline");
 
 function threadRow(friend) {
   const last = friend.last;
-  const preview = last ? previewText(last) : "Sem mensagens";
+  const preview = last ? previewText(last) : presence(friend);
   return el(
     "button",
     {
@@ -49,7 +52,7 @@ function threadRow(friend) {
     },
     face(friend),
     el("strong", {}, friend.name),
-    el("small", {}, last ? (sameDay(last.at_ms, Date.now()) ? clockTime(last.at_ms) : shortDate(last.at_ms)) : ""),
+    el("small", {}, lastWhen(last)),
     el("span", { class: "preview" }, preview),
     friend.unread ? el("b", { class: "count", "aria-label": `${friend.unread} não vistas` }, String(friend.unread)) : null,
   );
@@ -57,28 +60,38 @@ function threadRow(friend) {
 
 /* ----- o painel ----- */
 
-/** Fechado, o painel ainda mostra a mensagem mais recente. */
-function lastLine(friend) {
-  if (!friend?.last) return null;
+/** Fechado, o painel é um pedaço da barra de baixo com quem falou por último. */
+function peek(friend, unread, toggle) {
+  const last = friend.last;
   return el(
     "button",
     {
       type: "button",
-      class: `dock-last ${friend.unread ? "unread" : ""}`,
+      class: `peek ${unread ? "unread" : ""}`,
       "data-key": "dock-last",
-      onclick: () => openChat(friend),
+      onclick: () => (last ? openChat(friend) : toggle()),
     },
-    el("strong", {}, friend.name),
-    previewText(friend.last),
+    face(friend),
+    el("strong", {}, last ? friend.name : "Conversas"),
+    el("small", {}, lastWhen(last)),
+    el("span", { class: "preview" }, last ? previewText(last) : "Nenhuma mensagem ainda"),
+    unread ? el("b", { class: "count", "aria-label": `${unread} não vistas` }, String(unread)) : null,
   );
 }
 
-/** Preso no canto. Se for cobrir as dicas de teclas, senta em cima delas. */
+/** Preso no canto. Recolhido é um pedaço da barra de baixo, nunca flutua: se
+ *  for cobrir as dicas de teclas, encolhe. Aberto, senta em cima delas. */
 function placeDock(box) {
   const bar = document.getElementById("hints");
-  const keys = bar.lastElementChild;
+  // Em janela estreita as últimas dicas somem: conta a última que aparece.
+  const keys = [...bar.children].filter((n) => n.offsetWidth).at(-1);
+  const inBar = box.classList.contains("folded") && bar.offsetHeight > 0;
+  box.classList.remove("compact");
+  box.classList.toggle("in-bar", inBar);
   const clash = bar.offsetHeight > 0 && keys && keys.getBoundingClientRect().right > box.getBoundingClientRect().left;
-  box.style.bottom = clash ? `${bar.offsetHeight}px` : "0px";
+  if (inBar && clash) box.classList.add("compact");
+  box.style.height = inBar ? `${bar.offsetHeight}px` : "";
+  box.style.bottom = !inBar && clash ? `${bar.offsetHeight}px` : "0px";
 }
 
 function renderDock() {
@@ -92,6 +105,9 @@ function renderDock() {
     return;
   }
   box.classList.toggle("open", !!chatOpen);
+  const inGame = app.view === "game";
+  const folded = !chatOpen && (inGame ? !dockPeek : dockFolded());
+  box.classList.toggle("folded", folded);
   placeDock(box);
   if (chatOpen) {
     const friend = app.net.friends.find((f) => f.id === chatOpen.id);
@@ -105,29 +121,25 @@ function renderDock() {
     return;
   }
   const unread = app.net.friends.reduce((sum, f) => sum + f.unread, 0);
-  const inGame = app.view === "game";
-  const folded = inGame ? !dockPeek : dockFolded();
-  swap(
-    box,
-    el(
-      "button",
-      {
-        type: "button",
-        class: "dock-title",
-        "data-key": "dock-fold",
-        "aria-expanded": String(!folded),
-        onclick: () => {
-          if (inGame) dockPeek = folded;
-          else localStorage.setItem("asterlink.dock", folded ? "open" : "min");
-          renderDock();
-        },
-      },
-      "Conversas",
-      unread ? el("b", { class: "count" }, String(unread)) : null,
-      el("span", { class: "chevron", "aria-hidden": "true" }),
-    ),
-    folded ? lastLine(threads()[0]) : el("div", { class: "threads" }, threads().map(threadRow)),
+  const toggle = () => {
+    if (inGame) dockPeek = folded;
+    else localStorage.setItem("asterlink.dock", folded ? "open" : "min");
+    renderDock();
+  };
+  const label = folded ? "Mostrar conversas" : "Recolher conversas";
+  const fold = el(
+    "button",
+    { type: "button", class: "solo dock-fold", "data-key": "dock-fold", "aria-expanded": String(!folded), "aria-label": label, title: label, onclick: toggle },
+    el("span", { class: "chevron", "aria-hidden": "true" }),
   );
+  const friends = threads();
+  if (folded) swap(box, el("div", { class: "dock-row" }, peek(friends[0], unread, toggle), fold));
+  else
+    swap(
+      box,
+      el("div", { class: "dock-row dock-top" }, el("h2", {}, "Conversas"), unread ? el("b", { class: "count" }, String(unread)) : null, fold),
+      el("div", { class: "threads" }, friends.map(threadRow)),
+    );
   // Só o que o painel cobre da página vira espaço embaixo. Na tela do jogo,
   // a lista aberta passa por cima em vez de encolher o menu.
   const covered = inGame && !folded ? box.firstElementChild.offsetHeight : box.offsetHeight;
@@ -172,6 +184,115 @@ function gifImage(gif) {
   return show;
 }
 
+/* ----- sugestão de mod ----- */
+
+// Ícone e descrição de cada mod sugerido, para não pedir de novo.
+const suggested = new Map();
+
+function modInfo(game, fullName) {
+  const key = `${game}/${fullName}`;
+  if (!suggested.has(key)) {
+    const query = { text: fullName, sort: "downloads", category: "", page: 0 };
+    const found = invoke("search", { game, query })
+      .then((page) => page.items.find((mod) => mod.full_name === fullName))
+      .catch(() => (suggested.delete(key), null));
+    suggested.set(key, found);
+  }
+  return suggested.get(key);
+}
+
+/** O nome e o autor saem do próprio `Autor-Nome`; o resto, da lista do jogo. */
+function suggestionCard({ id, mine, suggestion: { game: gameId, full_name: fullName } }) {
+  const game = app.games.find((g) => g.id === gameId);
+  const cut = fullName.lastIndexOf("-");
+  const icon = el("div", { class: "icon" });
+  const about = el("p", { class: "sug-about" });
+  const card = el(
+    "div",
+    { class: `msg sug ${mine ? "mine" : ""}` },
+    el("small", { class: "sug-title" }, mine ? "Você sugeriu" : "Sugestão de mod"),
+    el(
+      "div",
+      { class: "sug-head" },
+      icon,
+      el("div", { class: "grow" }, el("b", {}, fullName.slice(cut + 1)), el("small", {}, `${fullName.slice(0, cut)} · ${game?.name ?? "jogo desconhecido"}`)),
+    ),
+    about,
+    game?.supported
+      ? el(
+          "div",
+          { class: "sug-actions" },
+          mine ? null : button("Instalar", () => installSuggestion(game, fullName), "primary", { "data-key": `sug-install:${id}` }),
+          button("Ver mod", () => seeSuggestion(game, fullName), "", { "data-key": `sug-see:${id}` }),
+        )
+      : null,
+  );
+  // Só de jogo instalado: baixar a lista de um jogo que a pessoa não tem pesa à toa.
+  if (game?.installed)
+    modInfo(gameId, fullName).then((mod) => {
+      if (!mod) return;
+      icon.replaceWith(picture(mod.icon));
+      about.textContent = mod.description;
+      toBottom(chatOpen);
+    });
+  return card;
+}
+
+function seeSuggestion(game, fullName) {
+  collapseChat();
+  openGame(game);
+  app.panel = "browse";
+  app.query.text = fullName;
+}
+
+async function installSuggestion(game, fullName) {
+  const [names, packs] = await Promise.all([call("profiles", { game: game.id }), call("modpacks")]);
+  if (!names || !packs) return;
+  // Modpack que segue alguém não aceita mudança.
+  const followed = new Set(packs.filter((p) => p.game === game.id && !p.open).map((p) => p.profile));
+  const mine = names.filter((name) => !followed.has(name));
+  if (!mine.length) return toast("Você só tem modpacks que seguem amigos. Crie um seu em Seus modpacks.", true);
+  const last = localStorage.getItem(`profile:${game.id}`);
+  const select = el("select", { class: "input", "aria-label": "Modpack", "data-key": "sug-profile" }, mine.map((name) => el("option", { value: name, selected: name === last }, name)));
+  modal(`Instalar ${fullName}`, el("label", { class: "field" }, el("span", { class: "muted small" }, `Em qual modpack de ${game.name}?`), select), (close) => [
+    button("Cancelar", close, "ghost"),
+    button("Instalar", () => {
+      close();
+      const profile = select.value;
+      working(async () => {
+        const result = await call("install_mod", { game: game.id, profile, fullName, version: null });
+        if (!result) return;
+        report(result, fullName);
+        if (app.view === "game" && app.game.id === game.id && app.profile === profile) renderPanel();
+      });
+    }, "primary", { "data-key": "sug-confirm" }),
+  ]);
+}
+
+/** Escolher para quem sugerir. O dono do modpack seguido vem primeiro. */
+async function suggestMod(fullName) {
+  const game = app.game.id;
+  const info = await call("profile_info", { game, profile: app.profile });
+  const owner = info?.follow?.owner_name;
+  const friends = threads().sort((a, b) => Number(b.name === owner) - Number(a.name === owner));
+  let close = () => {};
+  const send = (friend) => async () => {
+    close();
+    const done = await call("chat_send", { friend: friend.id, content: { suggestion: { game, full_name: fullName } } });
+    if (done === undefined) return;
+    toast(`Sugestão enviada para ${friend.name}.`);
+    if (chatOpen?.id === friend.id) loadChat();
+  };
+  const list = el("div", { class: "choices versions" }, friends.map((friend) =>
+    button(
+      friend.name === owner ? `${friend.name} · dono deste modpack` : friend.online ? friend.name : `${friend.name} · offline`,
+      send(friend),
+      "",
+      { "data-key": `sug-to:${friend.id}` },
+    )));
+  close = modal(`Sugerir ${fullName}`, list, (c) => [button("Fechar", c, "ghost")]);
+}
+
 /** Os balões, com o dia entre eles e a hora uma vez por sequência. */
 function bubbles(messages) {
   return messages.flatMap((message, i) => {
@@ -181,12 +302,14 @@ function bubbles(messages) {
     const runsOn = after && after.mine === message.mine && after.at_ms - message.at_ms < 5 * 60000 && sameDay(after.at_ms, message.at_ms);
     return [
       before && sameDay(before.at_ms, message.at_ms) ? null : el("div", { class: "day" }, dayName(message.at_ms)),
-      el(
-        "div",
-        { class: `msg ${mine} ${message.gif && !message.text ? "only-gif" : ""}` },
-        message.gif ? gifImage(message.gif) : null,
-        message.text ? el("p", {}, message.text) : null,
-      ),
+      message.suggestion
+        ? suggestionCard(message)
+        : el(
+            "div",
+            { class: `msg ${mine} ${message.gif && !message.text ? "only-gif" : ""}` },
+            message.gif ? gifImage(message.gif) : null,
+            message.text ? el("p", {}, message.text) : null,
+          ),
       runsOn ? null : el("small", { class: `stamp ${mine}` }, clockTime(message.at_ms)),
     ];
   });

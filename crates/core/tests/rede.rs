@@ -4,7 +4,8 @@
 use anyhow::{bail, Result};
 use modlink_core::card::Card;
 use modlink_core::catalog::Catalog;
-use modlink_core::chat::{Content, Gif};
+use modlink_core::community;
+use modlink_core::chat::{Content, Gif, Suggestion};
 use modlink_core::http::Fetch;
 use modlink_core::manager::{self, InstallEnv};
 use modlink_core::modlog::ModReport;
@@ -1057,6 +1058,13 @@ fn o_anfitriao_fica_sabendo_do_mod_que_falhou_no_amigo() {
 
     dono.node.set_party_mods(ModReport::default());
     assert_eq!(dono.node.party().unwrap().mods, Some(ModReport::default()));
+
+    // Os mods mudaram: o resultado antigo sai dos dois lados.
+    amigo.node.clear_party_mods();
+    assert_eq!(amigo.node.party().unwrap().mods, None);
+    wait_until("o aviso sair no anfitrião", || seen().is_none());
+    dono.node.clear_party_mods();
+    assert_eq!(dono.node.party().unwrap().mods, None);
 }
 
 #[test]
@@ -1096,6 +1104,35 @@ fn party_convite_aceito_aparece_para_os_dois() {
     let seen = amigo.node.party().unwrap();
     assert_eq!(seen.members[0].name, "amigo");
     assert_eq!(seen.members[0].id, "", "convidado não recebe identidades");
+}
+
+/// O passo do convidado e o Jogar do anfitrião saem de linhas diferentes: o
+/// estado antigo não pode chegar depois do novo.
+#[test]
+fn party_o_estado_antigo_nao_passa_na_frente_do_novo() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo) = owner_and_friend(&server, tmp.path());
+    let invite = chamar(&dono, &amigo);
+    amigo.node.accept_party(&invite.party).unwrap();
+    wait_until("o anfitrião ver quem aceitou", || step_seen_by(&dono) == Some(Step::Preparing));
+
+    // Menos de 300 mensagens por minuto, o limite do servidor.
+    for round in 0..60 {
+        let step = if round % 2 == 0 { Step::Ready } else { Step::Preparing };
+        let started = round % 2 == 0;
+        amigo.node.set_party_step(step);
+        // Sem pausa: o Jogar chega enquanto o anfitrião ainda conta o passo.
+        while step_seen_by(&dono) != Some(step) {
+            std::hint::spin_loop();
+        }
+        dono.node.set_party_started(started);
+        dono.node.set_party_code(&format!("R{round}"));
+        wait_until("o código chegar", || amigo.node.party().unwrap().code == format!("R{round}"));
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let seen = amigo.node.party().unwrap();
+        assert_eq!((seen.started, seen.code), (started, format!("R{round}")), "rodada {round}");
+    }
 }
 
 #[test]
@@ -1184,7 +1221,7 @@ fn party_so_chama_com_modpack_publicado_e_so_amigo() {
 fn words(text: &str) -> Content {
     Content {
         text: text.into(),
-        gif: None,
+        ..Content::default()
     }
 }
 
@@ -1319,13 +1356,13 @@ fn chat_leva_gif_so_de_endereco_do_klipy() {
         ana.node.klipy_key().as_deref() == Some("abc123")
     });
     let gif = |url: &str| Content {
-        text: String::new(),
         gif: Some(Gif {
             url: url.into(),
             preview: String::new(),
             width: 164,
             height: 256,
         }),
+        ..Content::default()
     };
     let url = "https://static.klipy.com/a/b.webp";
     ana.node.send_message(beto.node.id(), gif(url)).unwrap();
@@ -1334,6 +1371,48 @@ fn chat_leva_gif_so_de_endereco_do_klipy() {
         let got = beto.node.conversation(ana.node.id());
         got.len() == 1 && got[0].gif.as_ref().is_some_and(|g| g.url == url)
     });
+}
+
+#[test]
+fn chat_leva_sugestao_de_mod() {
+    let tmp = tempfile::tempdir().unwrap();
+    let server = TestServer::start(0).unwrap();
+    let (ana, beto) = (
+        Pc::new(tmp.path(), "ana", &server),
+        Pc::new(tmp.path(), "beto", &server),
+    );
+    friends(&ana, &beto);
+    let suggestion = Suggestion {
+        game: "REPO".into(),
+        full_name: "Zehs-REPOLib".into(),
+    };
+    let content = Content {
+        suggestion: Some(suggestion.clone()),
+        ..Content::default()
+    };
+    ana.node.send_message(beto.node.id(), content).unwrap();
+    wait_until("a sugestão chegar", || {
+        let got = beto.node.conversation(ana.node.id());
+        got.len() == 1 && got[0].suggestion.as_ref() == Some(&suggestion)
+    });
+    let sent = ana.node.conversation(beto.node.id());
+    assert_eq!(sent[0].suggestion, Some(suggestion.clone()));
+
+    // A mesma sugestão duas vezes aparece uma só na busca, com quem mandou.
+    let again = Content {
+        suggestion: Some(suggestion),
+        ..Content::default()
+    };
+    ana.node.send_message(beto.node.id(), again).unwrap();
+    wait_until("a segunda chegar", || {
+        beto.node.conversation(ana.node.id()).len() == 2
+    });
+    let listed = beto.node.suggestions("REPO");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].full_name, "Zehs-REPOLib");
+    assert_eq!(listed[0].from, ["ana"]);
+    assert!(ana.node.suggestions("REPO").is_empty(), "o que eu sugeri não volta");
+    assert!(beto.node.suggestions("LethalCompany").is_empty(), "outro jogo");
 }
 
 #[test]
@@ -1440,4 +1519,166 @@ fn abrir_o_jogo_nao_troca_o_que_ja_foi_publicado() {
     assert_eq!(dono.node.publish_changed(&|_| true), []);
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(amigo.packs(&dono).remove(0).revision, before);
+}
+
+/// Dono com o "Turma" aberto a um amigo convidado, que já está igual.
+fn community_pair(server: &TestServer, root: &Path) -> (Pc, Pc, String) {
+    let (dono, amigo) = owner_and_friend(server, root);
+    let invited = [amigo.node.id().to_string()];
+    dono.node.set_members("REPO", "Turma", &invited).unwrap();
+    assert_eq!(dono.node.publish_changed(&|_| false), []);
+    let name = amigo.follow(&dono, false);
+    amigo.sync(&name).unwrap();
+    (dono, amigo, name)
+}
+
+impl Pc {
+    fn following(&self, profile: &str) -> Follow {
+        Follow::load(&self.open(profile)).unwrap()
+    }
+
+    /// Como a tela faz para um convidado: mexe no perfil e avisa o dono.
+    fn member_install(&self, profile: &str, name: &str, version: &str) {
+        let before = self.open(profile).mods;
+        self.install(profile, name, version);
+        let add = community::added(&before, &self.open(profile).mods);
+        self.node.change("REPO", profile, add, Vec::new()).unwrap();
+    }
+
+    fn member_remove(&self, profile: &str, name: &str) {
+        manager::uninstall(&mut self.open(profile), name).unwrap();
+        self.node
+            .change("REPO", profile, Vec::new(), vec![name.into()])
+            .unwrap();
+    }
+
+    /// Como o app do dono faz com os pedidos que chegaram.
+    fn serve(&self) {
+        wait_until("o pedido chegar", || !self.node.changes().is_empty());
+        for asked in self.node.changes() {
+            let mut profile = self.open(&asked.profile);
+            community::apply(&self.env(), &index(), &mut profile, &asked.change).unwrap();
+            self.node.finish_change(&asked.change.id).unwrap();
+        }
+        assert_eq!(self.node.publish_changed(&|_| false), []);
+    }
+
+    /// Sincroniza até o dono confirmar tudo que foi pedido.
+    fn confirmed(&self, profile: &str) {
+        wait_until("o dono confirmar", || {
+            self.sync(profile).unwrap();
+            self.following(profile).pending.is_empty()
+        });
+    }
+}
+
+#[test]
+fn comunitario_o_convidado_poe_e_tira_mods() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo, name) = community_pair(&server, tmp.path());
+    assert!(amigo.following(&name).community);
+
+    amigo.member_install(&name, "B-Dois", "2.0.0");
+    dono.serve();
+    assert_eq!(dono.dll("Turma", "B-Dois").as_deref(), Some("B-Dois 2.0.0"));
+    amigo.confirmed(&name);
+    assert_eq!(amigo.dll(&name, "B-Dois").as_deref(), Some("B-Dois 2.0.0"));
+
+    amigo.member_remove(&name, "A-Um");
+    dono.serve();
+    assert_eq!(dono.dll("Turma", "A-Um"), None);
+    amigo.confirmed(&name);
+    assert_eq!(amigo.dll(&name, "A-Um"), None);
+
+    // Pedido de modpack não vira mensagem na conversa.
+    assert!(dono.node.conversation(amigo.node.id()).is_empty());
+}
+
+#[test]
+fn comunitario_o_pedido_sem_resposta_continua_no_perfil_de_quem_pediu() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo, name) = community_pair(&server, tmp.path());
+
+    amigo.member_install(&name, "B-Dois", "1.0.0");
+    dono.install("Turma", "C-Tres", "1.0.0");
+    assert_eq!(dono.node.publish_changed(&|_| false), []);
+    amigo.pull(&name);
+
+    assert_eq!(amigo.dll(&name, "B-Dois").as_deref(), Some("B-Dois 1.0.0"));
+    assert_eq!(amigo.dll(&name, "C-Tres").as_deref(), Some("C-Tres 1.0.0"));
+    assert_eq!(amigo.following(&name).pending.len(), 1);
+}
+
+#[test]
+fn comunitario_so_quem_foi_convidado_mexe() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo) = owner_and_friend(&server, tmp.path());
+    dono.publish("Turma");
+    let name = amigo.follow(&dono, false);
+    amigo.sync(&name).unwrap();
+
+    assert!(!amigo.following(&name).community);
+    let refused = amigo
+        .node
+        .change("REPO", &name, Vec::new(), vec!["A-Um".into()]);
+    assert!(refused.is_err());
+}
+
+#[test]
+fn comunitario_quem_sai_volta_ao_modpack_do_dono() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo, name) = community_pair(&server, tmp.path());
+    amigo.member_install(&name, "B-Dois", "1.0.0");
+
+    dono.node.set_members("REPO", "Turma", &[]).unwrap();
+    assert_eq!(dono.node.publish_changed(&|_| false), []);
+    wait_until("o convite sair", || {
+        amigo.sync(&name).unwrap();
+        !amigo.following(&name).community
+    });
+
+    assert_eq!(amigo.dll(&name, "B-Dois"), None);
+    assert!(amigo.following(&name).pending.is_empty());
+    // O pedido já tinha chegado, mas quem saiu não mexe mais.
+    assert!(dono.node.changes().is_empty());
+    assert!(dono.node.is_shared("REPO", "Turma"));
+}
+
+#[test]
+fn comunitario_o_convite_chega_sem_o_modpack_mudar() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo) = owner_and_friend(&server, tmp.path());
+    dono.publish("Turma");
+    let name = amigo.follow(&dono, false);
+    amigo.sync(&name).unwrap();
+
+    let invited = [amigo.node.id().to_string()];
+    dono.node.set_members("REPO", "Turma", &invited).unwrap();
+    assert_eq!(dono.node.publish_changed(&|_| false), []);
+
+    // O app só baixa o modpack quando ele muda; o convite não pode depender disso.
+    let told = std::cell::Cell::new(None);
+    wait_until("o convite chegar", || {
+        told.set(amigo.node.refresh_follow("REPO", &name).unwrap());
+        told.get().is_some()
+    });
+    assert_eq!(told.get(), Some(true));
+    assert!(amigo.following(&name).community);
+}
+
+#[test]
+fn comunitario_muita_coisa_de_uma_vez_vai_em_partes() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (_dono, amigo, name) = community_pair(&server, tmp.path());
+    let remove: Vec<String> = (0..61).map(|n| format!("A-Mod{n}")).collect();
+
+    amigo.node.change("REPO", &name, Vec::new(), remove).unwrap();
+
+    assert_eq!(amigo.following(&name).pending.len(), 2);
 }

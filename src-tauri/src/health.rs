@@ -6,6 +6,7 @@ use modlink_core::detect;
 use modlink_core::modlog::{self, ModReport};
 use modlink_core::party::hold_reason;
 use serde::Serialize;
+use std::fs;
 use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -25,6 +26,8 @@ pub struct Health {
     /// Ainda sem veredito.
     pub pending: bool,
     pub report: Option<ModReport>,
+    /// Os mods conferidos: o `mods.json` e o que havia nele.
+    checked: Option<(PathBuf, Vec<u8>)>,
 }
 
 #[derive(Clone, Serialize)]
@@ -40,6 +43,28 @@ pub fn forget(state: &AppState) {
     health.round += 1;
     health.pending = false;
     health.report = None;
+    health.checked = None;
+    drop(health);
+    clear_screens(state);
+}
+
+/// Mods postos, tirados ou desligados depois da conferência: o aviso já não vale
+/// e sai sozinho.
+pub fn expire(state: &AppState) {
+    let stale = {
+        let health = state.health.lock().unwrap();
+        let checked = health.checked.as_ref().filter(|_| !health.pending);
+        checked.is_some_and(|(file, before)| fs::read(file).ok().as_ref() != Some(before))
+    };
+    if stale {
+        forget(state);
+    }
+}
+
+fn clear_screens(state: &AppState) {
+    if let Ok(node) = &state.network {
+        node.clear_party_mods();
+    }
 }
 
 pub struct Launched {
@@ -56,6 +81,8 @@ pub fn watch(state: &AppState, launched: Launched) {
     let round = {
         let mut health = state.health.lock().unwrap();
         health.pending = true;
+        let file = launched.profile_dir.join("mods.json");
+        health.checked = fs::read(&file).ok().map(|bytes| (file, bytes));
         health.round
     };
     let handle = state.handle.clone();

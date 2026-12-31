@@ -140,6 +140,12 @@ pub struct Wrap {
     pub game_id: String,
     pub profile: String,
     pub mods: usize,
+    /// Este amigo foi convidado a pôr e tirar mods.
+    #[serde(default)]
+    pub community: bool,
+    /// Pedidos dele que já foram atendidos.
+    #[serde(default)]
+    pub applied: Vec<String>,
 }
 
 /// O que um amigo pede ao outro.
@@ -197,6 +203,9 @@ pub enum Body {
     /// Do convidado para o anfitrião: o que o registro dos mods dele mostrou.
     /// Versões antigas não conhecem e deixam passar.
     PartyMods { party: String, report: ModReport },
+    /// Os mods do convidado mudaram: o resultado anterior não vale mais.
+    /// Versões antigas não conhecem e deixam passar.
+    PartyModsCleared { party: String },
     /// O que a pessoa está jogando com mods; vazio quando parou. Versões
     /// antigas não conhecem e deixam passar.
     Activity { playing: Option<Activity> },

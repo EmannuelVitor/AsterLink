@@ -119,12 +119,12 @@ pub fn next(f: &Facts) -> Action {
 }
 
 /// Por que os convidados ainda não são chamados depois de o anfitrião abrir o
-/// jogo. `None`: os mods carregaram sem erro e a party pode começar.
+/// jogo. `None`: todos os mods carregaram e a party pode começar. Erro no
+/// registro não segura: muito mod escreve um sem estar quebrado.
 pub fn hold_reason(running: bool, loaded: bool, mods: Option<&ModReport>) -> Option<&'static str> {
     match mods {
         _ if !running => Some("O jogo fechou antes de a conferência terminar"),
         Some(mods) if !mods.failed.is_empty() => Some("Há mod que não carregou"),
-        Some(mods) if !mods.errored.is_empty() => Some("Há mod que deu erro"),
         Some(_) if loaded => None,
         _ => Some("Não deu para conferir os mods"),
     }
@@ -243,7 +243,7 @@ mod tests {
         let errored = ModReport { errored: vec!["B".into()], ..ModReport::default() };
         assert_eq!(hold_reason(true, true, Some(&clean)), None);
         assert_eq!(hold_reason(true, true, Some(&failed)), Some("Há mod que não carregou"));
-        assert_eq!(hold_reason(true, true, Some(&errored)), Some("Há mod que deu erro"));
+        assert_eq!(hold_reason(true, true, Some(&errored)), None, "erro no registro só avisa");
         let closed = hold_reason(false, true, Some(&clean));
         assert_eq!(closed, Some("O jogo fechou antes de a conferência terminar"));
         let unread = Some("Não deu para conferir os mods");

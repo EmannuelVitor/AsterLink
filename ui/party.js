@@ -82,9 +82,10 @@ function modsLine(mods) {
 function tellGuestMods(party) {
   if (!party?.hosting) return toldMods.clear();
   for (const member of party.members) {
-    if (!hasTrouble(member.mods)) continue;
-    const text = troubleText(member.mods);
     const key = `${party.id}:${member.id}`;
+    // Consertado: se o problema voltar, avisa de novo.
+    if (!hasTrouble(member.mods)) { toldMods.delete(key); continue; }
+    const text = troubleText(member.mods);
     if (toldMods.get(key) === text) continue;
     toldMods.set(key, text);
     toast(`Mods de ${member.name}: ${text}`, true);
@@ -178,7 +179,7 @@ function hostView({ party, game_name, note, checking, held }) {
   });
   return [
     el("b", {}, `Sua party · ${game_name}`),
-    el("p", { class: "muted small" }, `Clique em ▶ Jogar no perfil "${party.profile}" e crie a sala no jogo. O jogo dos amigos abre sozinho depois que os seus mods carregarem sem erro.`),
+    el("p", { class: "muted small" }, `Clique em ▶ Jogar no perfil "${party.profile}" e crie a sala no jogo. O jogo dos amigos abre sozinho depois que os seus mods carregarem.`),
     note ? el("p", { class: "notice" }, note) : null,
     checking ? noticeCard("busy", "Conferindo os seus mods", "Os amigos são chamados quando terminar.") : null,
     held

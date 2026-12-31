@@ -3,7 +3,7 @@
 use crate::http::{gunzip, Fetch};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -79,6 +79,9 @@ pub struct Query {
     /// "downloads" (padrão), "updated", "rating" ou "name".
     #[serde(default)]
     pub sort: String,
+    /// Vazio: todas.
+    #[serde(default)]
+    pub category: String,
     #[serde(default)]
     pub page: usize,
 }
@@ -108,6 +111,8 @@ pub struct Page {
     pub total: usize,
     pub page_size: usize,
     pub items: Vec<Summary>,
+    /// Todas as categorias deste jogo, para o filtro.
+    pub categories: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -168,13 +173,29 @@ impl Index {
         self.packages.get(full_name)
     }
 
+    /// As versões publicadas, da mais nova para a mais antiga.
+    pub fn versions(&self, full_name: &str) -> Vec<String> {
+        let mut numbers: Vec<String> = self
+            .get(full_name)
+            .map(|p| p.versions.iter().map(|v| v.version_number.clone()).collect())
+            .unwrap_or_default();
+        numbers.sort_by_key(|n| std::cmp::Reverse(version_key(n)));
+        numbers
+    }
+
     pub fn search(&self, query: &Query) -> Page {
         let text = query.text.trim().to_lowercase();
-        let mut found: Vec<(&Package, &Version)> = self
-            .packages
-            .values()
-            .filter(|p| !p.is_deprecated && !p.has_nsfw_content)
-            .filter(|p| !NOT_MODS.contains(&p.full_name.as_str()))
+        let listed = || {
+            self.packages
+                .values()
+                .filter(|p| !p.is_deprecated && !p.has_nsfw_content)
+                .filter(|p| !NOT_MODS.contains(&p.full_name.as_str()))
+        };
+        let categories: BTreeSet<&str> = listed()
+            .flat_map(|p| p.categories.iter().map(String::as_str))
+            .collect();
+        let mut found: Vec<(&Package, &Version)> = listed()
+            .filter(|p| query.category.is_empty() || p.categories.contains(&query.category))
             .filter_map(|p| Some((p, p.latest()?)))
             .filter(|(p, v)| {
                 text.is_empty()
@@ -211,6 +232,7 @@ impl Index {
             total,
             page_size: PAGE_SIZE,
             items,
+            categories: categories.into_iter().map(str::to_string).collect(),
         }
     }
 
@@ -404,6 +426,42 @@ pub(crate) mod tests {
         .unwrap();
         assert_eq!(index.len(), 2);
         assert_eq!(seen, [(0, true), (1, true)]);
+    }
+
+    #[test]
+    fn busca_filtra_por_categoria_e_diz_quais_existem() {
+        let mut idx = Index::default();
+        idx.add_chunk(
+            r#"[
+            {"full_name":"A-Um","name":"Um","owner":"A","categories":["Items","Audio"],
+             "versions":[{"version_number":"1.0.0","download_url":"https://test/1"}]},
+            {"full_name":"A-Dois","name":"Dois","owner":"A","categories":["Audio"],
+             "versions":[{"version_number":"1.0.0","download_url":"https://test/2"}]},
+            {"full_name":"A-Velho","name":"Velho","owner":"A","categories":["Antigos"],"is_deprecated":true,
+             "versions":[{"version_number":"1.0.0","download_url":"https://test/3"}]}
+        ]"#,
+        )
+        .unwrap();
+        let items = idx.search(&Query { category: "Items".into(), ..Query::default() });
+        assert_eq!(items.total, 1);
+        assert_eq!(items.items[0].full_name, "A-Um");
+        // A lista de categorias não encolhe com o filtro, e ignora o que nunca aparece.
+        assert_eq!(items.categories, ["Audio", "Items"]);
+        assert_eq!(idx.search(&Query::default()).total, 2);
+    }
+
+    #[test]
+    fn versoes_da_mais_nova_para_a_mais_antiga() {
+        let mut idx = Index::default();
+        idx.add_chunk(
+            r#"[{"full_name":"A-Um","name":"Um","owner":"A","versions":[
+            {"version_number":"1.2.0","download_url":"u"},
+            {"version_number":"1.10.0","download_url":"u"},
+            {"version_number":"1.9.3","download_url":"u"}]}]"#,
+        )
+        .unwrap();
+        assert_eq!(idx.versions("A-Um"), ["1.10.0", "1.9.3", "1.2.0"]);
+        assert!(idx.versions("Nao-Existe").is_empty());
     }
 
     fn want(name: &str) -> Want {

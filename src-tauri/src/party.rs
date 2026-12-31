@@ -120,6 +120,7 @@ fn changed(handle: &AppHandle) {
 
 #[tauri::command(async)]
 pub fn party_screen(state: State<AppState>) -> Screen {
+    crate::health::expire(&state);
     let node = state.network.as_ref().ok();
     let party = node.and_then(Node::party);
     let invites = node

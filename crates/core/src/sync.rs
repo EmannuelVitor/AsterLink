@@ -1,5 +1,6 @@
 //! Deixar um perfil igual ao modpack de um amigo.
 
+use crate::community::Change;
 use crate::manager::{self, InstallEnv};
 use crate::pack::{Pack, PackMod};
 use crate::paths::join;
@@ -38,6 +39,12 @@ pub struct Follow {
     /// Sincronização automática desligada: só muda quando a pessoa pede.
     #[serde(default)]
     pub paused: bool,
+    /// O dono me convidou a pôr e tirar mods.
+    #[serde(default)]
+    pub community: bool,
+    /// Mudanças que fiz aqui e o dono ainda não respondeu.
+    #[serde(default)]
+    pub pending: Vec<Change>,
 }
 
 impl Follow {
@@ -206,6 +213,7 @@ fn fetch(
         dependencies: wanted.dependencies.clone(),
         files: Vec::new(),
         local: false,
+        held: false,
     };
     let listed = index
         .and_then(|i| i.get(&wanted.full_name))

@@ -1,6 +1,7 @@
 //! O que é uma conversa: o conteúdo de cada mensagem e o histórico guardado
 //! neste PC. Quem envia e recebe é `net`.
 
+use crate::community::Change;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -24,12 +25,47 @@ pub struct Gif {
     pub height: u32,
 }
 
+/// Um mod que um amigo sugeriu. Vai só o jogo e o nome: o resto vem da lista
+/// da Thunderstore de quem recebe.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Suggestion {
+    pub game: String,
+    /// `Autor-Nome`.
+    pub full_name: String,
+}
+
+impl Suggestion {
+    fn valid(&self) -> bool {
+        let plain = |text: &str, max: usize| {
+            !text.is_empty()
+                && text.len() <= max
+                && text
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "_-. ".contains(c))
+        };
+        plain(&self.game, 64) && plain(&self.full_name, 128) && self.full_name.contains('-')
+    }
+}
+
+/// Um mod sugerido por amigos, juntando quem sugeriu.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Suggested {
+    pub full_name: String,
+    /// Nomes de quem sugeriu, o mais recente primeiro.
+    pub from: Vec<String>,
+    pub at_ms: u64,
+}
+
 /// O que vai cifrado numa mensagem.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Content {
     pub text: String,
     pub gif: Option<Gif>,
+    pub suggestion: Option<Suggestion>,
+    /// Pedido de um convidado num modpack comunitário; não entra na conversa.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub change: Option<Change>,
 }
 
 impl Content {
@@ -47,7 +83,27 @@ impl Content {
             gif.height = gif.height.min(4096);
             gif
         });
-        (!text.is_empty() || gif.is_some()).then_some(Content { text, gif })
+        if let Some(change) = self.change {
+            return change.valid().then(|| Content {
+                change: Some(change),
+                ..Content::default()
+            });
+        }
+        if let Some(suggestion) = self.suggestion {
+            // O texto é para o app de versão antiga, que não desenha o cartão.
+            return suggestion.valid().then(|| Content {
+                text: format!("Sugestão de mod: {}", suggestion.full_name),
+                gif: None,
+                suggestion: Some(suggestion),
+                change: None,
+            });
+        }
+        (!text.is_empty() || gif.is_some()).then_some(Content {
+            text,
+            gif,
+            suggestion: None,
+            change: None,
+        })
     }
 }
 
@@ -78,6 +134,8 @@ pub struct Message {
     pub text: String,
     #[serde(default)]
     pub gif: Option<Gif>,
+    #[serde(default)]
+    pub suggestion: Option<Suggestion>,
 }
 
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -140,6 +198,7 @@ mod tests {
             at_ms: n,
             text: "oi".into(),
             gif: None,
+            suggestion: None,
         }
     }
 
@@ -175,7 +234,7 @@ mod tests {
     fn a_mensagem_e_limpa_antes_de_guardar() {
         let text = |t: &str| Content {
             text: t.into(),
-            gif: None,
+            ..Content::default()
         };
         assert_eq!(text("  oi\u{7}\r\nvocê  ").clean().unwrap().text, "oi\nvocê");
         let long = "á".repeat(MAX_TEXT + 50);
@@ -183,19 +242,39 @@ mod tests {
         assert_eq!(text(" \n ").clean(), None);
 
         let outside = Content {
-            text: String::new(),
             gif: Some(gif("https://mal.com/x.gif")),
+            ..Content::default()
         };
         assert_eq!(outside.clean(), None, "GIF de fora não passa");
         let mut good = gif("https://static.klipy.com/x.webp");
         good.preview = "https://mal.com/p.gif".into();
         let cleaned = Content {
-            text: String::new(),
             gif: Some(good),
+            ..Content::default()
         }
         .clean()
         .unwrap();
         assert_eq!(cleaned.gif.unwrap().preview, "");
+    }
+
+    #[test]
+    fn a_sugestao_de_mod_leva_um_texto_e_recusa_nome_estranho() {
+        let suggest = |game: &str, full_name: &str| Content {
+            suggestion: Some(Suggestion {
+                game: game.into(),
+                full_name: full_name.into(),
+            }),
+            ..Content::default()
+        };
+        let cleaned = suggest("REPO", "Zehs-REPOLib").clean().unwrap();
+        // App de versão antiga não conhece a sugestão e mostra o texto.
+        assert_eq!(cleaned.text, "Sugestão de mod: Zehs-REPOLib");
+        assert_eq!(cleaned.suggestion.unwrap().full_name, "Zehs-REPOLib");
+        for bad in ["", "SemAutor", "Autor-Nome\n", "Autor-<img>", "../Autor-Nome"] {
+            assert_eq!(suggest("REPO", bad).clean(), None, "{bad:?}");
+        }
+        assert_eq!(suggest("", "Zehs-REPOLib").clean(), None);
+        assert_eq!(suggest(&"a".repeat(65), "Zehs-REPOLib").clean(), None);
     }
 
     #[test]

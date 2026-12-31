@@ -1,8 +1,8 @@
 //! Mantém os perfis seguidos iguais aos dos amigos, sem ninguém precisar pedir.
 
-use crate::commands::{publish, sync_one};
+use crate::commands::{apply_change, publish, sync_one};
 use crate::state::AppState;
-use modlink_core::net::Status;
+use modlink_core::net::{Node, Status};
 use modlink_core::profile::{self, Profile};
 use modlink_core::sync::Follow;
 use std::fs;
@@ -30,6 +30,7 @@ pub fn start(handle: AppHandle) {
 
 fn check(handle: &AppHandle) {
     let state = handle.state::<AppState>();
+    crate::health::expire(&state);
     let Ok(node) = &state.network else {
         return;
     };
@@ -37,6 +38,8 @@ fn check(handle: &AppHandle) {
     if node.status() != Status::Online {
         return;
     }
+    // Antes de publicar, para o que os convidados pediram já sair junto.
+    serve(handle, &state, node);
     for (name, message) in publish(&state) {
         report_error(handle, &state, format!("publicar/{name}"), &name, message);
     }
@@ -45,6 +48,7 @@ fn check(handle: &AppHandle) {
     };
     for game in games.flatten().filter_map(|e| e.file_name().into_string().ok()) {
         for name in profile::list(&state.data, &game) {
+            invited(handle, &state, node, &game, &name);
             let follow = Profile::open(&state.data, &game, &name)
                 .ok()
                 .and_then(|p| Follow::load(&p));
@@ -67,6 +71,42 @@ fn check(handle: &AppHandle) {
             // A barra de progresso é escondida pela tela.
             let _ = handle.emit("progress-end", ());
         }
+    }
+}
+
+/// Pedidos dos convidados de um modpack comunitário.
+fn serve(handle: &AppHandle, state: &AppState, node: &Node) {
+    for asked in node.changes() {
+        let key = format!("pedido/{}", asked.change.id);
+        match apply_change(state, &asked) {
+            Ok(Some(applied)) => {
+                state.sync_errors.lock().unwrap().remove(&key);
+                let _ = handle.emit("community", (&asked.name, &asked.profile, applied));
+                let _ = handle.emit("progress-end", ());
+            }
+            // O jogo está aberto.
+            Ok(None) => {}
+            Err(error) => {
+                let message = format!("pedido de {}: {error:#}", asked.name);
+                report_error(handle, state, key, &asked.profile, message);
+            }
+        }
+    }
+}
+
+/// Convite chegando ou saindo, mesmo sem o modpack mudar.
+fn invited(handle: &AppHandle, state: &AppState, node: &Node, game: &str, name: &str) {
+    let _lock = state.writing.lock().unwrap();
+    let waiting = || {
+        let follow = Profile::open(&state.data, game, name).ok().and_then(|p| Follow::load(&p));
+        follow.map_or(0, |f| f.pending.len())
+    };
+    let before = waiting();
+    if let Ok(Some(open)) = node.refresh_follow(game, name) {
+        let _ = handle.emit("invited", (name, open));
+    } else if waiting() < before {
+        // O dono respondeu: a tela deixa de mostrar "esperando".
+        let _ = handle.emit("answered", name);
     }
 }
 

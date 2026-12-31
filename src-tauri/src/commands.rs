@@ -16,8 +16,9 @@ use modlink_core::pack::{Pack, PackMod};
 use modlink_core::profile::{self, InstalledMod, Profile};
 use modlink_core::store::{version_key, Page, Query, Want};
 use modlink_core::sync::{Follow, Report};
-use modlink_core::{code, detect, launch, update};
-use serde::Serialize;
+use modlink_core::community::{self, Applied, Incoming};
+use modlink_core::{code, config, detect, launch, update};
+use serde::{Deserialize, Serialize};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
@@ -263,6 +264,7 @@ pub fn create_profile(state: State<AppState>, game: String, name: String) -> Rep
 pub fn delete_profile(state: State<AppState>, game: String, name: String) -> Reply<()> {
     let catalog = state.catalog().map_err(text)?;
     supported(&catalog, &game).map_err(text)?;
+    ensure_free(&state, &catalog, &game, &name, "apagar").map_err(text)?;
     let _lock = state.writing.lock().unwrap();
     if let Ok(network) = &state.network {
         network.set_shared(&game, &name, false).map_err(text)?;
@@ -270,23 +272,28 @@ pub fn delete_profile(state: State<AppState>, game: String, name: String) -> Rep
     Profile::delete(&state.data, &game, &name).map_err(text)
 }
 
+/// Não dá para renomear nem apagar a pasta que o jogo ou uma party está usando.
+fn ensure_free(state: &AppState, catalog: &Catalog, game: &str, name: &str, action: &str) -> anyhow::Result<()> {
+    if detect::running(&supported(catalog, game)?.exe_names) {
+        bail!("feche o jogo antes de {action}");
+    }
+    let mirrored = state.party.lock().unwrap().mirror_name();
+    let party = state.network.as_ref().ok().and_then(|n| n.party());
+    let in_party = party.is_some_and(|p| {
+        let used = if p.hosting { Some(p.profile) } else { mirrored };
+        p.game_id == game && used.as_deref() == Some(name)
+    });
+    if in_party {
+        bail!("este modpack está numa party; saia dela antes de {action}");
+    }
+    Ok(())
+}
+
 #[tauri::command(async)]
 pub fn rename_profile(state: State<AppState>, game: String, name: String, to: String) -> Reply<String> {
     let catalog = state.catalog().map_err(text)?;
-    let info = supported(&catalog, &game).map_err(text)?;
-    // O jogo aberto está usando a pasta.
-    if detect::running(&info.exe_names) {
-        return Err("feche o jogo antes de renomear".into());
-    }
+    ensure_free(&state, &catalog, &game, &name, "renomear").map_err(text)?;
     let network = state.network.as_ref().ok();
-    let mirrored = state.party.lock().unwrap().mirror_name();
-    let in_party = network.and_then(|n| n.party()).is_some_and(|p| {
-        let used = if p.hosting { Some(p.profile) } else { mirrored };
-        p.game_id == game && used.as_deref() == Some(name.as_str())
-    });
-    if in_party {
-        return Err("este modpack está numa party; saia dela antes de renomear".into());
-    }
     let renamed = {
         let _lock = state.writing.lock().unwrap();
         let renamed = Profile::rename(&state.data, &game, &name, &to).map_err(text)?;
@@ -310,6 +317,8 @@ pub struct Modpack {
     first: Vec<(String, String)>,
     /// De quem é o modpack que este acompanha.
     follows: Option<String>,
+    /// Pode receber mods: é meu, ou é comunitário e fui convidado.
+    open: bool,
     shared: bool,
 }
 
@@ -326,7 +335,9 @@ pub fn modpacks(state: State<AppState>) -> Reply<Vec<Modpack>> {
             let Ok(profile) = Profile::open(&state.data, &game, &name) else {
                 continue;
             };
-            let follows = Follow::load(&profile).map(|f| f.owner_name);
+            let follow = Follow::load(&profile);
+            let open = follow.as_ref().is_none_or(|f| f.community);
+            let follows = follow.map(|f| f.owner_name);
             // O "Padrão" vazio é criado sozinho ao abrir o jogo: não é modpack.
             if profile.mods.is_empty() && follows.is_none() && name == "Padrão" {
                 continue;
@@ -336,6 +347,7 @@ pub fn modpacks(state: State<AppState>) -> Reply<Vec<Modpack>> {
                 mods: profile.mods.len(),
                 first: profile.mods.iter().take(8).map(|m| (m.full_name.clone(), m.icon.clone())).collect(),
                 follows,
+                open,
                 shared: state.network.as_ref().is_ok_and(|n| n.is_shared(&game, &name)),
                 profile: name,
             });
@@ -353,6 +365,71 @@ fn ensure_editable(profile: &Profile) -> anyhow::Result<()> {
         );
     }
     Ok(())
+}
+
+/// Pôr, tirar e trocar a versão de mods: num modpack comunitário o convidado
+/// também pode.
+fn ensure_mods_editable(profile: &Profile) -> anyhow::Result<()> {
+    if Follow::load(profile).is_some_and(|f| f.community) {
+        return Ok(());
+    }
+    ensure_editable(profile)
+}
+
+/// O que mudou num perfil comunitário vira pedido para o dono. Nos outros
+/// perfis não faz nada.
+fn tell_owner(state: &AppState, game: &str, profile: &str, before: &[InstalledMod]) -> anyhow::Result<()> {
+    let now = Profile::open(&state.data, game, profile)?;
+    if !Follow::load(&now).is_some_and(|f| f.community) {
+        return Ok(());
+    }
+    let add = community::added(before, &now.mods);
+    let remove = before
+        .iter()
+        .filter(|old| now.find(&old.full_name).is_none())
+        .map(|old| old.full_name.clone())
+        .collect();
+    state.network()?.change(game, profile, add, remove)
+}
+
+/// Aplica o pedido de um convidado. `Ok(None)`: o jogo está aberto, fica para
+/// depois.
+pub fn apply_change(state: &AppState, asked: &Incoming) -> anyhow::Result<Option<Applied>> {
+    let catalog = state.catalog()?;
+    let info = supported(&catalog, &asked.game_id)?;
+    if detect::running(&info.exe_names) {
+        return Ok(None);
+    }
+    let mut index = state.index(info, false)?;
+    // O convidado pode ter um mod publicado depois da nossa última atualização.
+    let listed = |m: &PackMod| index.get(&m.full_name).and_then(|p| p.version(&m.version)).is_some();
+    if !asked.change.add.iter().all(listed) {
+        index = state.index(info, true).unwrap_or(index);
+    }
+    let _lock = state.writing.lock().unwrap();
+    let mut profile = Profile::open(&state.data, &asked.game_id, &asked.profile)?;
+    ensure_editable(&profile)?;
+    let applied = community::apply(&state.env(&catalog, info), &index, &mut profile, &asked.change)?;
+    state.network()?.finish_change(&asked.change.id)?;
+    Ok(Some(applied))
+}
+
+/// Quem pode pôr e tirar mods deste perfil; lista vazia desliga.
+#[tauri::command(async)]
+pub fn set_community(state: State<AppState>, game: String, profile: String, members: Vec<String>) -> Reply<()> {
+    open_profile(&state, &game, &profile).map_err(text)?;
+    {
+        let _lock = state.writing.lock().unwrap();
+        state
+            .network()
+            .map_err(text)?
+            .set_members(&game, &profile, &members)
+            .map_err(text)?;
+    }
+    match publish(&state).into_iter().find(|(name, _)| *name == profile) {
+        Some((_, error)) => Err(error),
+        None => Ok(()),
+    }
 }
 
 #[derive(Serialize)]
@@ -425,28 +502,60 @@ fn install_wants(
     let game_info = supported(&catalog, game)?;
     let index = state.index(game_info, false)?;
     let _lock = state.writing.lock().unwrap();
-    let mut profile = Profile::open(&state.data, game, profile)?;
-    ensure_editable(&profile)?;
+    let name = profile;
+    let mut profile = Profile::open(&state.data, game, name)?;
+    ensure_mods_editable(&profile)?;
     let wants = wants(&profile);
+    let before = profile.mods.clone();
     let outcome = manager::install(
         &state.env(&catalog, game_info),
         &index,
         &mut profile,
         &wants,
         &|done, total, name| state.progress(done, total, name),
-    )?;
-    Ok(outcome.into())
+    );
+    // Mesmo parando no meio, o que entrou vai para o dono.
+    tell_owner(state, game, name, &before)?;
+    Ok(outcome?.into())
+}
+
+/// `version`: `None` é a mais nova; uma antiga fica presa.
+#[tauri::command(async)]
+pub fn install_mod(
+    state: State<AppState>,
+    game: String,
+    profile: String,
+    full_name: String,
+    version: Option<String>,
+) -> Reply<Done> {
+    let run = || -> anyhow::Result<Done> {
+        let catalog = state.catalog()?;
+        let info = supported(&catalog, &game)?;
+        let index = state.index(info, false)?;
+        let _lock = state.writing.lock().unwrap();
+        let name = profile;
+        let mut profile = Profile::open(&state.data, &game, &name)?;
+        ensure_mods_editable(&profile)?;
+        let before = profile.mods.clone();
+        let outcome = manager::install_version(
+            &state.env(&catalog, info),
+            &index,
+            &mut profile,
+            &full_name,
+            version.as_deref(),
+            &|done, total, name| state.progress(done, total, name),
+        );
+        tell_owner(&state, &game, &name, &before)?;
+        Ok(outcome?.into())
+    };
+    run().map_err(text)
 }
 
 #[tauri::command(async)]
-pub fn install_mod(state: State<AppState>, game: String, profile: String, full_name: String) -> Reply<Done> {
-    install_wants(&state, &game, &profile, |_| {
-        vec![Want {
-            full_name,
-            version: None,
-        }]
-    })
-    .map_err(text)
+pub fn mod_versions(state: State<AppState>, game: String, full_name: String) -> Reply<Vec<String>> {
+    let catalog = state.catalog().map_err(text)?;
+    let info = supported(&catalog, &game).map_err(text)?;
+    Ok(state.index(info, false).map_err(text)?.versions(&full_name))
 }
 
 #[tauri::command(async)]
@@ -454,7 +563,7 @@ pub fn update_all(state: State<AppState>, game: String, profile: String) -> Repl
     install_wants(&state, &game, &profile, |p| {
         p.mods
             .iter()
-            .filter(|m| !m.local)
+            .filter(|m| !m.local && !m.held)
             .map(|m| Want {
                 full_name: m.full_name.clone(),
                 version: None,
@@ -488,9 +597,12 @@ pub fn install_local(state: State<AppState>, game: String, profile: String) -> R
 #[tauri::command(async)]
 pub fn uninstall(state: State<AppState>, game: String, profile: String, full_name: String) -> Reply<()> {
     let _lock = state.writing.lock().unwrap();
-    let (_, mut profile) = open_profile(&state, &game, &profile).map_err(text)?;
-    ensure_editable(&profile).map_err(text)?;
-    manager::uninstall(&mut profile, &full_name).map_err(text)
+    let name = profile;
+    let (_, mut profile) = open_profile(&state, &game, &name).map_err(text)?;
+    ensure_mods_editable(&profile).map_err(text)?;
+    let before = profile.mods.clone();
+    manager::uninstall(&mut profile, &full_name).map_err(text)?;
+    tell_owner(&state, &game, &name, &before).map_err(text)
 }
 
 #[tauri::command(async)]
@@ -626,6 +738,114 @@ pub fn import_code(state: State<AppState>, game: String, code: String) -> Reply<
     run().map_err(text)
 }
 
+#[tauri::command(async)]
+pub fn config_files(state: State<AppState>, game: String, profile: String) -> Reply<Vec<config::ConfigFile>> {
+    let (_, opened) = open_profile(&state, &game, &profile).map_err(text)?;
+    Ok(config::list(&opened))
+}
+
+#[derive(Serialize)]
+pub struct ConfigView {
+    /// Como estava ao abrir: salvar confere se ainda é o mesmo.
+    text: String,
+    entries: Vec<config::Entry>,
+}
+
+#[tauri::command(async)]
+pub fn config_open(state: State<AppState>, game: String, profile: String, path: String) -> Reply<ConfigView> {
+    let (_, opened) = open_profile(&state, &game, &profile).map_err(text)?;
+    let content = config::read(&opened, &path).map_err(text)?;
+    Ok(ConfigView {
+        entries: config::entries(&content),
+        text: content,
+    })
+}
+
+#[derive(Deserialize)]
+pub struct Change {
+    section: String,
+    key: String,
+    value: String,
+}
+
+/// Grava uma configuração. `edit` recebe o texto aberto e devolve o novo.
+fn save_config(
+    state: &AppState,
+    game: &str,
+    profile: &str,
+    path: &str,
+    before: &str,
+    edit: impl FnOnce() -> anyhow::Result<String>,
+) -> anyhow::Result<()> {
+    let _lock = state.writing.lock().unwrap();
+    let (catalog, opened) = open_profile(state, game, profile)?;
+    ensure_editable(&opened)?;
+    // O jogo grava por cima das configurações quando fecha.
+    if detect::running(&supported(&catalog, game)?.exe_names) {
+        bail!("feche o jogo antes de salvar");
+    }
+    config::write(&opened, path, before, &edit()?)
+}
+
+#[tauri::command(async)]
+pub fn config_save_values(
+    state: State<AppState>,
+    game: String,
+    profile: String,
+    path: String,
+    before: String,
+    changes: Vec<Change>,
+) -> Reply<()> {
+    save_config(&state, &game, &profile, &path, &before, || {
+        changes
+            .iter()
+            .try_fold(before.clone(), |content, c| config::set(&content, &c.section, &c.key, &c.value))
+    })
+    .map_err(text)
+}
+
+#[tauri::command(async)]
+pub fn config_save_text(
+    state: State<AppState>,
+    game: String,
+    profile: String,
+    path: String,
+    before: String,
+    content: String,
+) -> Reply<()> {
+    save_config(&state, &game, &profile, &path, &before, || Ok(content)).map_err(text)
+}
+
+#[derive(Serialize)]
+pub struct ShareCode {
+    code: String,
+    /// Mods de fora da Thunderstore, que o código não leva.
+    local: usize,
+    /// Configurações grandes demais para ir junto.
+    skipped: usize,
+}
+
+/// Gera um código do r2modman: o modpack vai para o servidor da Thunderstore.
+#[tauri::command(async)]
+pub fn export_code(state: State<AppState>, game: String, profile: String) -> Reply<ShareCode> {
+    let run = || -> anyhow::Result<ShareCode> {
+        let export = {
+            let _lock = state.writing.lock().unwrap();
+            let (_, opened) = open_profile(&state, &game, &profile)?;
+            if opened.mods.iter().all(|m| m.local) {
+                bail!("este modpack não tem mod da Thunderstore para mandar");
+            }
+            code::export_zip(&opened)?
+        };
+        Ok(ShareCode {
+            code: code::upload(&state.http, &export.zip)?,
+            local: export.local,
+            skipped: export.skipped,
+        })
+    };
+    run().map_err(text)
+}
+
 #[derive(Serialize)]
 pub struct NetworkView {
     status: Status,
@@ -720,12 +940,18 @@ pub struct FollowView {
     error: Option<String>,
     /// Sincronização automática ligada.
     auto: bool,
+    /// O dono me convidou a pôr e tirar mods.
+    community: bool,
+    /// Mudanças minhas que o dono ainda não respondeu.
+    pending: usize,
 }
 
 #[derive(Serialize)]
 pub struct ProfileInfo {
     shared: bool,
     follow: Option<FollowView>,
+    /// Convidados a pôr e tirar mods deste perfil.
+    members: Vec<String>,
 }
 
 #[tauri::command(async)]
@@ -747,9 +973,12 @@ pub fn profile_info(state: State<AppState>, game: String, profile: String) -> Re
         skipped: f.skipped,
         error,
         auto: !f.paused,
+        community: f.community,
+        pending: f.pending.len(),
     });
     Ok(ProfileInfo {
         shared: node.is_some_and(|n| n.is_shared(&game, &profile)),
+        members: node.map(|n| n.members(&game, &profile)).unwrap_or_default(),
         follow,
     })
 }
@@ -818,8 +1047,12 @@ pub fn set_auto_sync(state: State<AppState>, game: String, profile: String, auto
 pub fn copy_profile(state: State<AppState>, game: String, profile: String) -> Reply<String> {
     let _lock = state.writing.lock().unwrap();
     let (_, opened) = open_profile(&state, &game, &profile).map_err(text)?;
-    let original = Follow::load(&opened).map_or_else(|| profile.clone(), |f| f.profile);
-    Profile::duplicate(&state.data, &game, &profile, &format!("{original} (meu)"))
+    // De um amigo vira "meu"; um perfil próprio vira "cópia".
+    let name = match Follow::load(&opened) {
+        Some(follow) => format!("{} (meu)", follow.profile),
+        None => format!("{profile} (cópia)"),
+    };
+    Profile::duplicate(&state.data, &game, &profile, &name)
         .map(|copy| copy.name)
         .map_err(text)
 }

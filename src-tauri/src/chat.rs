@@ -1,7 +1,7 @@
 //! O chat na tela: abrir a conversa, mandar e buscar GIF.
 
 use crate::state::AppState;
-use modlink_core::chat::{Content, Message};
+use modlink_core::chat::{Content, Message, Suggested};
 use modlink_core::klipy;
 use serde::Serialize;
 use tauri::State;
@@ -38,6 +38,12 @@ pub fn chat_send(state: State<AppState>, friend: String, content: Content) -> Re
     let node = state.network().map_err(text)?;
     node.send_message(&friend, content).map_err(text)?;
     Ok(())
+}
+
+/// Para a tela de busca: o que os amigos sugeriram deste jogo.
+#[tauri::command(async)]
+pub fn suggestions(state: State<AppState>, game: String) -> Reply<Vec<Suggested>> {
+    Ok(state.network().map_err(text)?.suggestions(&game))
 }
 
 #[tauri::command(async)]

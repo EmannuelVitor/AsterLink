@@ -16,7 +16,7 @@ pub const MAX_CONFIG_BYTES: usize = 4 * 1024 * 1024;
 /// A última versão estável, guardada dentro do perfil.
 pub(crate) const STABLE: &str = "stable.json";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PackMod {
     pub full_name: String,
     pub version: String,

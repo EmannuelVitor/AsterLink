@@ -881,16 +881,32 @@ body:is([data-view=friends],[data-view=settings]) #hints{background:var(--base);
 body.has-dock #toasts { top: 6.2rem; bottom: auto; }
 #chatdock button { font: inherit; color: inherit; cursor: pointer; }
 #chatdock h2 { font-size: .95rem; margin: 0; padding: .8rem .9rem .5rem; text-transform: none; letter-spacing: 0; }
-.dock-title { display: flex; align-items: center; gap: .5rem; width: 100%; padding: .7rem .9rem; background: none; border: 0; font-weight: 700; text-align: left; }
-.dock-title .chevron { margin-left: auto; }
-.dock-last { display: block; width: 100%; padding: 0 .9rem .7rem; margin-top: -.3rem; background: none; border: 0; text-align: left; color: var(--tone); font-size: .82rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.dock-last strong { color: var(--ink); margin-right: .45rem; }
-.dock-last.unread { color: var(--ink); font-weight: 600; }
+.dock-row { display: flex; align-items: center; gap: .3rem; padding-right: .6rem; }
+#chatdock.folded { width: min(19rem, calc(100vw - 1.6rem)); justify-content: center; }
+#chatdock.in-bar { border-width: 1px 0 0 1px; border-color: var(--edge, var(--line)); border-radius: 0; box-shadow: none; background: var(--bg); }
+.peek { flex: 1; min-width: 0; display: grid; grid-template-columns: auto minmax(0, auto) 1fr auto; grid-template-rows: auto auto; column-gap: .65rem; align-items: center; padding: .3rem .4rem .3rem .8rem; background: none; border: 0; text-align: left; line-height: 1.25; }
+.peek .face { grid-row: span 2; }
+/* A moldura com brilho não cabe na altura da barra. */
+#chatdock .peek .portrait { box-shadow: none; outline: 0; }
+#chatdock .peek .portrait { width: 2rem; height: 2rem; font-size: .9rem; }
+.peek strong { font-size: .85rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.peek small { color: var(--tone); font-size: .7rem; justify-self: start; }
+.peek .preview { grid-column: 2 / 4; color: var(--tone); font-size: .78rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.peek .count { grid-column: 4; grid-row: 1 / 3; }
+.peek.unread .preview { color: var(--ink); font-weight: 600; }
+#chatdock.folded.compact { width: 6.6rem; }
+.compact .peek :is(strong, small, .preview) { display: none; }
+.compact .peek .count { grid-column: 2; }
+.peek:focus-visible { outline: 2px solid var(--accent-2); outline-offset: -2px; border-radius: .6rem; }
+.dock-top { padding: .35rem .6rem .35rem 0; border-bottom: 1px solid var(--divider); margin-bottom: .35rem; }
+#chatdock .dock-top h2 { padding: .3rem .9rem; font-size: .9rem; }
+.dock-top .dock-fold { margin-left: auto; }
 .chevron { display: inline-block; width: .55rem; height: .55rem; border: solid currentColor; border-width: 0 2px 2px 0; transform: translateY(-2px) rotate(45deg); }
-.dock-title[aria-expanded="false"] .chevron { transform: translateY(2px) rotate(-135deg); }
-.threads { display: flex; flex-direction: column; gap: 2px; padding: 0 .4rem .4rem; overflow-y: auto; max-height: 11.5rem; }
+.dock-fold[aria-expanded="false"] .chevron { transform: translateY(2px) rotate(-135deg); }
+.threads { display: flex; flex-direction: column; gap: 2px; padding: 0 .4rem .4rem; overflow-y: auto; max-height: min(20rem, 45vh); }
 .thread { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-rows: auto auto; column-gap: .65rem; align-items: center; flex-shrink: 0; width: 100%; padding: .4rem .5rem; background: none; border: 1px solid transparent; border-radius: .7rem; text-align: left; }
 .thread:is(:hover, [aria-current]) { background: var(--control); }
+.thread[aria-current] { box-shadow: inset 3px 0 0 var(--accent); }
 .thread:focus-visible { border-color: var(--accent-2); outline: 0; }
 .thread .face { grid-row: span 2; }
 .thread strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -900,7 +916,7 @@ body.has-dock #toasts { top: 6.2rem; bottom: auto; }
 #chatdock .count { justify-self: end; min-width: 1.2rem; padding: 0 .35rem; border-radius: 99px; background: var(--accent); color: var(--base); font-size: .72rem; line-height: 1.2rem; text-align: center; }
 .face { position: relative; display: block; }
 #chatdock .portrait { width: 2.3rem; height: 2.3rem; font-size: 1rem; }
-.face.online::after { content: ""; position: absolute; right: -1px; bottom: -1px; width: .55rem; height: .55rem; border-radius: 50%; background: var(--accent-2); border: 2px solid #111830; }
+.face.online::after { content: ""; position: absolute; right: -1px; bottom: -1px; width: .75rem; height: .75rem; border-radius: 50%; background: var(--accent-2); border: 2px solid #111830; }
 
 .dock-list { display: flex; flex-direction: column; width: 15rem; flex-shrink: 0; min-height: 0; border-right: 1px solid var(--divider); }
 .dock-list .threads { flex: 1; max-height: none; }
@@ -1063,7 +1079,52 @@ input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 1.2re
 .trouble-list { margin: .3rem 0 0; padding-left: 1.2rem; max-height: min(10rem, 24vh); overflow: auto; overflow-wrap: anywhere; }
 
 /* ---------- seus modpacks ---------- */
+.packs-layout { display: grid; grid-template-columns: 16rem minmax(0, 1fr); gap: 1.2rem; align-items: start; }
+.pack-games { position: sticky; top: 0; display: flex; flex-direction: column; gap: .35rem; }
+.pack-game { display: flex; align-items: center; gap: .7rem; width: 100%; min-height: 3.4rem; padding: .45rem .6rem; text-align: left; font: inherit; font-size: .92rem; font-weight: 600; color: #b9c1d6; background: none; border: 1px solid transparent; border-radius: .7rem; cursor: pointer; }
+.pack-game:hover { background: #ffffff0d; color: var(--text); }
+.pack-game.current { background: #111830cc; border-color: var(--line); color: var(--text); box-shadow: inset .2rem 0 0 var(--accent); }
+.pack-game .grow { flex: 1; min-width: 0; line-height: 1.25; overflow-wrap: anywhere; }
+.pack-game .pack-cover { width: 3.6rem; border-radius: .4rem; }
+.pack-all { flex: none; display: grid; place-items: center; width: 3.6rem; aspect-ratio: 460 / 215; border-radius: .4rem; background: var(--control); }
+.pack-all .glyph { width: 1.2rem; height: 1.2rem; }
+.pack-game .count { flex: none; min-width: 1.7rem; padding: 0 .4rem; text-align: center; font-size: .78rem; border-radius: 1rem; background: #ffffff14; }
+@media (max-width: 1150px) { .packs-layout { grid-template-columns: minmax(0, 1fr); } .pack-games { position: static; flex-direction: row; flex-wrap: wrap; } .pack-game { width: auto; } }
 .packs { display: flex; flex-direction: column; gap: .8rem; }
+.choices { display: flex; flex-direction: column; gap: .5rem; }
+.choices .btn { width: 100%; }
+.choices.versions { max-height: min(22rem, 50vh); overflow-y: auto; }
+.choices.versions .btn { flex: none; }
+/* Atualizar, versão, ligar e remover: sem espaço, descem em vez de cortar o nome. */
+.list.installed .item { flex-wrap: wrap; }
+.list.installed .item > .grow { flex: 1 1 16rem; min-width: 0; }
+.list.installed .item .name { white-space: normal; overflow-wrap: anywhere; }
+.mod-actions { display: flex; align-items: center; gap: 1rem; margin-left: auto; }
+.msg.sug, .msg.sug.mine { width: 17rem; max-width: 100%; display: flex; flex-direction: column; gap: .5rem; padding: .65rem .75rem; background: #1b2340; color: var(--ink); border: 1px solid var(--line); }
+.pane .solo { display: grid; place-items: center; width: 2.4rem; height: 2.4rem; flex: none; padding: 0; background: none; border: 0; border-radius: .5rem; color: var(--muted); cursor: pointer; }
+.pane .solo:is(:hover, :focus-visible) { background: #ffffff12; color: var(--text); }
+.pane .solo .glyph { width: 1.2rem; height: 1.2rem; }
+#chatdock .sug-actions .btn.primary { color: var(--bg); }
+.sug-title { color: var(--tone); font-size: .72rem; }
+.sug-head { display: flex; align-items: center; gap: .6rem; }
+.sug-head .grow { min-width: 0; display: flex; flex-direction: column; overflow-wrap: anywhere; line-height: 1.3; }
+.sug-head small { color: var(--tone); font-size: .75rem; }
+.sug-head .icon { flex: none; width: 2.6rem; height: 2.6rem; }
+.sug-about { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; color: var(--tone); font-size: .8rem; }
+.sug-about:empty { display: none; }
+.sug-actions { display: flex; gap: .5rem; }
+.sug-actions .btn { flex: 1; min-height: 0; padding: .4rem .6rem; font-size: .8rem; }
+.browse-bar { flex-wrap: wrap; }
+.options { display: flex; flex-direction: column; }
+.options h2 { margin: 1.1rem 0 .2rem; font-size: 1rem; color: var(--accent); }
+.option { display: flex; align-items: center; gap: 1rem; padding: .7rem 0; border-top: 1px solid var(--line); }
+.option > .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.option p { margin: .2rem 0 0; line-height: 1.45; }
+.option > .input { flex: none; width: 13rem; }
+.option > .switch { flex: none; }
+.config-text { width: 100%; min-height: 22rem; resize: vertical; font-family: Consolas, "Cascadia Mono", monospace; font-size: .85rem; line-height: 1.5; white-space: pre; }
+@media (max-width: 1100px) { .option { flex-wrap: wrap; } .option > .input { width: 100%; } }
+.browse-bar select { max-width: 14rem; }
 .pack { display: flex; align-items: center; gap: 1.2rem; padding: .9rem; background: #111830cc; border: 1px solid var(--line); border-radius: .9rem; }
 .pack-cover { position: relative; flex: none; width: 13rem; aspect-ratio: 460 / 215; border-radius: .6rem; overflow: hidden; background: var(--control); }
 .pack-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: .3rem; }
@@ -1104,3 +1165,23 @@ body:not(.still) .party-notice.wait .notice-icon::after { content: ""; position:
 .activity-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .activity-copy strong { font-size: 1.02rem; }
 .activity-copy small { color: var(--muted); }
+
+/* sugeridos por amigos, no alto da busca */
+.picks-title { margin: .2rem 0 .5rem; font-size: .95rem; }
+.picks { display: grid; grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr)); gap: .6rem; margin-bottom: 1.1rem; }
+.pick { display: flex; align-items: center; gap: .6rem; padding: .55rem .6rem; border: 1px solid var(--accent); border-radius: var(--radius, .7rem); min-width: 0; }
+.pick .icon { flex: none; width: 2.6rem; height: 2.6rem; }
+.pick-name { flex: 1; min-width: 0; display: grid; text-align: left; background: none; border: 0; padding: .1rem .2rem; color: inherit; font: inherit; cursor: pointer; }
+.pick .btn { flex: none; }
+
+/* modpack comunitário, na aba do perfil */
+.community { margin-top: 1rem; }
+.community h3 { margin: 0 0 .2rem; font-size: 1rem; }
+.community p { margin: 0 0 .6rem; }
+
+.community > .btn { margin-bottom: .9rem; }
+
+/* Novidades da versão: duas colunas para caber sem rolar. */
+.modal:has(.news) { width: min(52rem, 100%); }
+.news { display: grid; grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr)); gap: .8rem 1.8rem; }
+.news ul { margin: .45rem 0 0; padding-left: 1.1rem; display: grid; gap: .4rem; line-height: 1.4; font-size: .92rem; }

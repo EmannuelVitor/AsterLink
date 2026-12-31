@@ -3,6 +3,7 @@
 
 use crate::direct::{Endpoint, GIVE_UP};
 use crate::card::Card;
+use crate::community::{self as rules, Circle};
 use crate::link::{pair_code, sha256, Identity};
 use crate::manager::{self, InstallEnv};
 use crate::pack::{Pack, PackMod, MAX_PACK_BYTES};
@@ -23,6 +24,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 mod chat;
+mod community;
 mod activity;
 mod party;
 
@@ -149,6 +151,8 @@ pub struct PackInfo {
     pub profile: String,
     pub revision: String,
     pub mods: usize,
+    /// Fui convidado a pôr e tirar mods.
+    pub community: bool,
 }
 
 /// Um perfil deste PC que os amigos podem seguir.
@@ -165,6 +169,8 @@ struct Shared {
     readers: BTreeSet<String>,
     /// Ligado por uma party: sai quando ela acaba.
     temporary: bool,
+    /// Resumo dos convidados e pedidos atendidos que foram publicados.
+    circle: String,
 }
 
 /// O que este PC lembra entre uma abertura e outra (`friends.json`).
@@ -204,6 +210,8 @@ struct Inner {
     cards: Mutex<HashMap<String, CardTry>>,
     serving: AtomicUsize,
     party: Mutex<party::Parties>,
+    /// Uma mudança da party por vez, da foto do estado até o envio.
+    party_order: Mutex<()>,
     /// O que cada amigo disse que está jogando.
     seen: Mutex<HashMap<String, Activity>>,
     /// O que já contamos a cada um, e quando.
@@ -257,6 +265,7 @@ impl Node {
             cards: Mutex::default(),
             serving: AtomicUsize::new(0),
             party: Mutex::default(),
+            party_order: Mutex::default(),
             seen: Mutex::default(),
             told: Mutex::default(),
             chats: Mutex::default(),
@@ -621,9 +630,12 @@ impl Node {
         let view = self.inner.client().view();
         let friends: BTreeSet<String> = view.friends.iter().map(|f| f.id.clone()).collect();
         let mine = view.mine.iter().find(|m| m.slot == entry.slot);
+        let circle = Circle::load(&profile);
+        let invites = circle.signature();
         let unchanged = mine.is_some_and(|m| {
             m.generation == entry.generation
                 && entry.revision == revision
+                && entry.circle == invites
                 && entry.readers == friends
                 && m.readers.iter().cloned().collect::<BTreeSet<_>>() == friends
         });
@@ -634,17 +646,24 @@ impl Node {
         let generation = entry.generation.max(mine.map_or(0, |m| m.generation)) + 1;
         let key = random_bytes::<32>();
         let me = self.id();
-        let wrap = serde_json::to_vec(&Wrap {
-            key: hex_encode(&key),
-            generation,
-            revision: revision.clone(),
-            game_id: entry.game_id.clone(),
-            profile: entry.profile.clone(),
-            mods: pack.mods.len(),
-        })?;
         let wraps = friends
             .iter()
             .map(|friend| {
+                let invited = circle.members.contains(friend);
+                let wrap = serde_json::to_vec(&Wrap {
+                    key: hex_encode(&key),
+                    generation,
+                    revision: revision.clone(),
+                    game_id: entry.game_id.clone(),
+                    profile: entry.profile.clone(),
+                    mods: pack.mods.len(),
+                    community: invited,
+                    applied: if invited {
+                        circle.applied_for(friend)
+                    } else {
+                        Vec::new()
+                    },
+                })?;
                 let context = wrap_context(me, friend, &entry.slot);
                 Ok((friend.clone(), seal(&self.inner.key(friend)?, &wrap, &context)))
             })
@@ -660,6 +679,7 @@ impl Node {
             saved.generation = generation;
             saved.revision = revision;
             saved.readers = friends;
+            saved.circle = invites;
         }
         self.inner.save(&book)
     }
@@ -697,6 +717,7 @@ impl Node {
                     profile: profile_title(&wrap.profile),
                     revision: wrap.revision.clone(),
                     mods: wrap.mods,
+                    community: wrap.community,
                 };
                 Some((info, wrap))
             })
@@ -747,6 +768,7 @@ impl Node {
         progress: &dyn Fn(usize, usize, &str),
     ) -> Result<Option<Report>> {
         let game_id = env.game.id.as_str();
+        self.refresh_follow(game_id, local_profile)?;
         let mut profile = Profile::open(&self.inner.data, game_id, local_profile)?;
         let mut follow =
             Follow::load(&profile).ok_or_else(|| anyhow!("este perfil não segue ninguém"))?;
@@ -779,7 +801,8 @@ impl Node {
         if waiting {
             return Ok(None);
         }
-        let pack = self.fetch_pack(&follow.owner, &follow.slot, &wrap)?;
+        let mut pack = self.fetch_pack(&follow.owner, &follow.slot, &wrap)?;
+        rules::overlay(&mut pack, &follow.pending);
         let index = index(&pack);
         let (owner, slot) = (follow.owner.clone(), follow.slot.clone());
         let friend = |full_name: &str| self.fetch_file(&owner, &slot, full_name);
@@ -793,6 +816,12 @@ impl Node {
             &friend,
             progress,
         )?;
+        if report.pending.is_empty() {
+            // Com pedidos pendentes o perfil difere do do dono; o que vale para
+            // saber se ele mudou é a revisão dele.
+            follow.revision = info.revision.clone();
+            follow.save(&profile)?;
+        }
         let mut pending = self.inner.pending.lock().unwrap();
         if report.pending.is_empty() {
             pending.remove(&name);
@@ -1110,6 +1139,7 @@ impl Inner {
             | Body::PartyStep { .. }
             | Body::PartyState { .. }
             | Body::PartyMods { .. }
+            | Body::PartyModsCleared { .. }
             | Body::PartyEnd { .. } => self.party_signal(&from, body),
             Body::Answer { transfer, .. } | Body::Refuse { transfer, .. } => {
                 self.deliver(&from, transfer, Incoming::Signal(body));

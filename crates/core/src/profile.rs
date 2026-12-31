@@ -27,6 +27,9 @@ pub struct InstalledMod {
     /// Instalado de um .zip, fora da Thunderstore.
     #[serde(default)]
     pub local: bool,
+    /// A pessoa escolheu uma versão antiga: atualizações não mexem nela.
+    #[serde(default)]
+    pub held: bool,
 }
 
 #[derive(Debug)]
@@ -120,10 +123,12 @@ impl Profile {
             if Follow::load(&copy).is_some() {
                 Follow::stop(&copy)?;
             }
-            // A versão estável é do original.
-            let stable = copy.dir.join(crate::pack::STABLE);
-            if stable.exists() {
-                fs::remove_file(stable)?;
+            // A versão estável e os convites são do original.
+            for name in [crate::pack::STABLE, crate::community::FILE] {
+                let file = copy.dir.join(name);
+                if file.exists() {
+                    fs::remove_file(file)?;
+                }
             }
             Ok(())
         });
