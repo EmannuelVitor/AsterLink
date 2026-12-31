@@ -2,7 +2,7 @@
 //! Só nomes saem daqui; o texto do registro fica no PC.
 
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -22,6 +22,10 @@ pub const MAX_LISTED: usize = 20;
 const MAX_NAME: usize = 80;
 /// Um registro que estoura é quase sempre o mesmo erro repetido.
 const MAX_LOG: u64 = 16 * 1024 * 1024;
+/// A partir de quantas vezes o erro de um mod deixa de ser um tropeço.
+pub const REPEATS: usize = 100;
+/// Quanto de registro novo se lê de cada vez.
+const MAX_CHUNK: u64 = 4 * 1024 * 1024;
 
 pub fn path(profile_dir: &Path) -> PathBuf {
     profile_dir.join("BepInEx").join("LogOutput.log")
@@ -111,7 +115,129 @@ pub fn read(log: &str) -> Reading {
         .collect();
     Reading {
         complete,
-        report: clean(ModReport { failed, errored }),
+        report: clean(ModReport {
+            failed,
+            errored,
+            repeating: Vec::new(),
+        }),
+    }
+}
+
+/// Só letras e números: `SCP 999`, `SCP999` e o começo da pilha se encontram.
+fn plain(name: &str) -> String {
+    name.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// O nome como aparece em "Meus mods" (`Autor-Nome`), se der para achar.
+pub fn package(plugin: &str, mods: &[impl AsRef<str>]) -> String {
+    let wanted = plain(plugin);
+    mods.iter()
+        .map(AsRef::as_ref)
+        .find(|full| full.split_once('-').is_some_and(|(_, name)| plain(name) == wanted))
+        .unwrap_or(plugin)
+        .to_string()
+}
+
+/// Os erros que se repetem enquanto o jogo roda, lidos aos pedaços. Os do Unity
+/// não dizem de quem são: quem diz é a pilha.
+#[derive(Default)]
+pub struct Repeats {
+    /// Até onde o registro já foi lido.
+    offset: u64,
+    /// O começo de uma linha que ainda não terminou.
+    rest: Vec<u8>,
+    /// Os mods carregados, e quantos erros cada um tem.
+    plugins: Vec<(String, usize)>,
+    /// Há um erro do Unity aberto, esperando o fim da pilha.
+    open: bool,
+    /// O mod mais de fora na pilha dele: a biblioteca não leva a culpa.
+    culprit: Option<usize>,
+}
+
+impl Repeats {
+    /// Lê o que entrou no registro desde a última vez.
+    pub fn follow(&mut self, log: &Path, since: SystemTime) {
+        let Ok(mut file) = fs::File::open(log) else {
+            return;
+        };
+        let Ok(meta) = file.metadata() else {
+            return;
+        };
+        if !meta.modified().is_ok_and(|at| at >= since) {
+            return;
+        }
+        // O registro recomeçou.
+        if meta.len() < self.offset {
+            *self = Repeats::default();
+        }
+        if file.seek(SeekFrom::Start(self.offset)).is_err() {
+            return;
+        }
+        let mut bytes = Vec::new();
+        if file.take(MAX_CHUNK).read_to_end(&mut bytes).is_err() {
+            return;
+        }
+        self.offset += bytes.len() as u64;
+        self.feed(&bytes);
+    }
+
+    pub fn feed(&mut self, bytes: &[u8]) {
+        self.rest.extend_from_slice(bytes);
+        let Some(end) = self.rest.iter().rposition(|b| *b == b'\n') else {
+            return;
+        };
+        let whole: Vec<u8> = self.rest.drain(..=end).collect();
+        for text in String::from_utf8_lossy(&whole).lines() {
+            self.take(text.trim_start_matches('\u{feff}').trim());
+        }
+    }
+
+    fn take(&mut self, text: &str) {
+        let Some((level, source, message)) = line(text) else {
+            // `Mod.Classe.Método (...)`: um quadro da pilha.
+            if self.open {
+                let root = text.split('.').next().unwrap_or_default();
+                if !root.contains(char::is_whitespace) {
+                    self.culprit = self.find(root).or(self.culprit);
+                }
+            }
+            return;
+        };
+        if let Some(found) = self.culprit.take() {
+            self.plugins[found].1 += 1;
+        }
+        self.open = false;
+        if source == "BepInEx" {
+            let loading = named(message, "Loading [");
+            if let Some((name, _)) = loading.and_then(|plugin| plugin.rsplit_once(' ')) {
+                if self.find(name).is_none() {
+                    self.plugins.push((name.to_string(), 0));
+                }
+            }
+        } else if matches!(level, "Error" | "Fatal") {
+            match self.find(source) {
+                Some(found) => self.plugins[found].1 += 1,
+                None => self.open = source == "Unity Log",
+            }
+        }
+    }
+
+    fn find(&self, name: &str) -> Option<usize> {
+        let wanted = plain(name);
+        self.plugins.iter().position(|(plugin, _)| plain(plugin) == wanted)
+    }
+
+    /// Quem passou de [`REPEATS`], do que mais errou para o que menos.
+    pub fn names(&self) -> Vec<String> {
+        let mut bad: Vec<_> = self.plugins.iter().filter(|(_, n)| *n >= REPEATS).collect();
+        bad.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        bad.into_iter()
+            .take(MAX_LISTED)
+            .map(|(name, _)| name.clone())
+            .collect()
     }
 }
 
@@ -128,6 +254,7 @@ pub fn clean(report: ModReport) -> ModReport {
     ModReport {
         failed: list(report.failed),
         errored: list(report.errored),
+        repeating: list(report.repeating),
     }
 }
 
@@ -183,6 +310,87 @@ mod tests {
             log.push_str(&format!("[Error  :   BepInEx] Error loading [M{i} 1.0] : x\n"));
         }
         assert_eq!(read(&log).report.failed.len(), MAX_LISTED);
+    }
+
+    const LOADED: &str = "[Info   :   BepInEx] Loading [Gnomes 2.1.7]\n\
+        [Info   :   BepInEx] Loading [SnowyLib 1.30.1]\n\
+        [Info   :   BepInEx] Loading [SCP999 2.4.0]\n\
+        [Message:   BepInEx] Chainloader startup complete\n";
+    /// Como o Unity escreve no registro: o erro, "Stack trace:" e a pilha.
+    const GNOME: &str = "[Error  : Unity Log] MissingMethodException: Method not found: void A.B()\n\
+        Stack trace:\n\
+        Gnomes.src.Items.GnomeItem.Update () (at C:/x/GnomeItem.cs:62)\n\n";
+    const SLIME: &str = "[Error  : Unity Log] NullReferenceException: Object reference not set\n\
+        Stack trace:\n\
+        SnowyLib.EnemyAIExtensions.TargetClosestEnemy (EnemyAI e) (at ./E.cs:52)\n\
+        SCP999.SCP999AI.DoAIInterval () (at ./SCP999AI.cs:285)\n\
+        (wrapper dynamic-method) GameNetcodeStuff.PlayerControllerB.DMD<x>()\n\n";
+    const VANILLA: &str = "[Error  : Unity Log] NullReferenceException\n\
+        Stack trace:\n\
+        EnemyAI.Update () (at <abc>:0)\n\
+        UnityEngine.DebugLogHandler:LogException(Exception, Object)\n\n";
+
+    fn repeated(log: &str) -> Vec<String> {
+        let mut repeats = Repeats::default();
+        // Em pedaços que cortam as linhas ao meio, como o jogo vai escrevendo.
+        for piece in log.as_bytes().chunks(37) {
+            repeats.feed(piece);
+        }
+        repeats.names()
+    }
+
+    #[test]
+    fn erro_que_se_repete_aponta_o_mod_pela_pilha() {
+        let log = [LOADED, &GNOME.repeat(150), &SLIME.repeat(120), &VANILLA.repeat(500)].concat();
+        // Do que mais erra para o que menos; a biblioteca não leva a culpa.
+        assert_eq!(repeated(&log), ["Gnomes", "SCP999"]);
+    }
+
+    #[test]
+    fn poucos_erros_nao_acusam_ninguem() {
+        let log = [LOADED, &GNOME.repeat(REPEATS - 1), "[Info   :Gnomes] fim\n"].concat();
+        assert_eq!(repeated(&log), Vec::<String>::new());
+        let log = [LOADED, &GNOME.repeat(REPEATS), "[Info   :Gnomes] fim\n"].concat();
+        assert_eq!(repeated(&log), ["Gnomes"]);
+    }
+
+    #[test]
+    fn erro_escrito_pelo_proprio_mod_tambem_conta() {
+        let line = "[Error  :    Gnomes] falhou de novo\n";
+        let log = [LOADED, &line.repeat(REPEATS + 1)].concat();
+        assert_eq!(repeated(&log), ["Gnomes"]);
+    }
+
+    #[test]
+    fn o_aviso_usa_o_nome_que_aparece_em_meus_mods() {
+        let mods = ["Outro-GnomesExtra", "Sconeys-Gnomes", "ProjectSCP-SCP999"];
+        assert_eq!(package("Gnomes", &mods), "Sconeys-Gnomes");
+        assert_eq!(package("SCP 999", &mods), "ProjectSCP-SCP999");
+        assert_eq!(package("Sumido", &mods), "Sumido");
+    }
+
+    #[test]
+    fn le_so_o_que_entrou_no_registro_desde_a_ultima_vez() {
+        use std::io::Write;
+        let tmp = tempfile::tempdir().unwrap();
+        let log = path(tmp.path());
+        let since = SystemTime::now() - Duration::from_secs(60);
+        let mut repeats = Repeats::default();
+        repeats.follow(&log, since);
+        fs::create_dir_all(log.parent().unwrap()).unwrap();
+        fs::write(&log, [LOADED, &GNOME.repeat(REPEATS / 2)].concat()).unwrap();
+        repeats.follow(&log, since);
+        assert!(repeats.names().is_empty());
+        let mut file = fs::OpenOptions::new().append(true).open(&log).unwrap();
+        file.write_all(GNOME.repeat(REPEATS / 2 + 1).as_bytes()).unwrap();
+        drop(file);
+        repeats.follow(&log, since);
+        repeats.follow(&log, since);
+        assert_eq!(repeats.names(), ["Gnomes"]);
+        // Um registro que recomeçou zera a conta.
+        fs::write(&log, LOADED).unwrap();
+        repeats.follow(&log, since);
+        assert!(repeats.names().is_empty());
     }
 
     #[test]

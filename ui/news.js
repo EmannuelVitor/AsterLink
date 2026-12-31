@@ -4,16 +4,12 @@
 
 // Trocar a cada versão: um teste em src-tauri/src/main.rs confere o número.
 const NEWS = {
-  version: "1.3.0",
+  version: "1.4.0",
   groups: [
-    ["Modpack comunitário", [
-      "Convidados podem pôr mods de um .zip, se o dono marcar \"Aceitar .zip dos convidados\" no convite. Vem desligado.",
-      "Em Seus modpacks há o filtro Comunitários, e os convites aparecem ali com o botão Seguir.",
-      "Para convidar, use também o botão Mais em Seus modpacks.",
-    ]],
-    ["Telas", [
-      "Seus modpacks, Meus mods e Perfil se atualizam sozinhos quando chega um convite ou uma mudança.",
-      "O dono e os convidados precisam desta versão para o .zip funcionar.",
+    ["Aviso de mod com erro", [
+      "Se um mod repetir erro sem parar durante a partida, o app diz o nome dele, na tela e pelo Windows. É o tipo de problema que costuma derrubar o FPS.",
+      "Vale para o jogo aberto pelo AsterLink, com o app aberto.",
+      "Numa party, o anfitrião também fica sabendo, se os dois estiverem nesta versão.",
     ]],
   ],
 };

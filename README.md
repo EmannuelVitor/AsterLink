@@ -68,7 +68,7 @@ Se nada disso funcionar, o anfitrião escreve o código da sala e ele aparece pa
 
 ### Mods que não carregam
 
-Com o jogo aberto, o app lê o registro do BepInEx e diz o nome do mod que não carregou ou deu erro. Numa party, o anfitrião também fica sabendo. Se um mod do convidado não carregou, a entrada automática dele para, e o botão **Entrar na sala** continua valendo. Na tela da party, o aviso sai sozinho quando os mods do modpack mudam ou o jogo é aberto de novo.
+Com o jogo aberto, o app lê o registro do BepInEx e diz o nome do mod que não carregou ou deu erro. Durante a partida, se um mod repetir erro sem parar (o que costuma derrubar o FPS), vem um aviso do Windows com o nome dele. Isso vale para o jogo aberto pelo AsterLink, com o app aberto. Numa party, o anfitrião também fica sabendo. Se um mod do convidado não carregou, a entrada automática dele para, e o botão **Entrar na sala** continua valendo. Na tela da party, o aviso sai sozinho quando os mods do modpack mudam ou o jogo é aberto de novo.
 
 ### Quem está jogando
 

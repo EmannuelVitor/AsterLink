@@ -2363,6 +2363,8 @@ function tellOwnMods(mods) {
     : null;
   modal("Problema nos mods", el("div", { class: "field" },
     el("p", { class: "muted small" }, `No perfil "${mods.profile}", pelo registro do BepInEx.`),
+    list(REPEATING, mods.repeating || []),
+    mods.repeating?.length ? el("p", { class: "muted small" }, "Para tirar, feche o jogo e desligue em Meus mods. Se o perfil segue um amigo, avise o dono do modpack.") : null,
     list("Não carregou", mods.failed),
     list("Deu erro", mods.errored)), (close) => [button("Entendi", close, "primary")]);
 }

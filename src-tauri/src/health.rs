@@ -1,10 +1,11 @@
 //! Depois de abrir o jogo com mods, confere no registro do BepInEx quem não
-//! carregou e quem deu erro, e conta à party.
+//! carregou, quem deu erro e quem fica repetindo erro, e conta à party.
 
 use crate::state::AppState;
 use modlink_core::detect;
-use modlink_core::modlog::{self, ModReport};
+use modlink_core::modlog::{self, ModReport, Repeats};
 use modlink_core::party::hold_reason;
+use modlink_core::profile::Profile;
 use serde::Serialize;
 use std::fs;
 use std::path::PathBuf;
@@ -17,6 +18,9 @@ const EVERY: Duration = Duration::from_secs(3);
 const SETTLE: Duration = Duration::from_secs(8);
 /// Quanto esperar o jogo abrir e o carregador terminar.
 const GIVE_UP: Duration = Duration::from_secs(3 * 60);
+/// Depois do veredito, o registro inteiro só é relido de vez em quando: ele
+/// cresce, e o jogo está rodando. O que entra de novo é lido a cada volta.
+const REREAD: Duration = Duration::from_secs(30);
 
 /// A conferência da última vez que o jogo foi aberto daqui.
 #[derive(Default)]
@@ -92,7 +96,14 @@ pub fn watch(state: &AppState, launched: Launched) {
         let started = Instant::now();
         let mut loaded_at = None;
         let mut seen_running = false;
-        let mut told = ModReport::default();
+        // O que a tela já avisou: os nomes, sem a contagem, que muda sempre.
+        let mut told = Vec::new();
+        let mut reading = None;
+        let mut read_at = Instant::now();
+        let mut repeats = Repeats::default();
+        let mods: Vec<String> = Profile::open(&state.data, &launched.game, &launched.profile)
+            .map(|p| p.mods.into_iter().map(|m| m.full_name).collect())
+            .unwrap_or_default();
         // A party só ouve o primeiro veredito.
         let mut decided = false;
         loop {
@@ -100,7 +111,11 @@ pub fn watch(state: &AppState, launched: Launched) {
             let running = detect::running(&launched.exe_names);
             seen_running |= running;
             let closed = seen_running && !running;
-            let reading = modlog::read_since(&log, launched.since);
+            if !decided || closed || read_at.elapsed() >= REREAD {
+                reading = modlog::read_since(&log, launched.since);
+                read_at = Instant::now();
+            }
+            repeats.follow(&log, launched.since);
             if reading.as_ref().is_some_and(|r| r.complete) {
                 loaded_at.get_or_insert_with(Instant::now);
             }
@@ -109,7 +124,15 @@ pub fn watch(state: &AppState, launched: Launched) {
                 || closed;
             if due {
                 let complete = loaded_at.is_some();
-                let report = reading.map(|r| r.report);
+                let report = reading.as_ref().map(|r| {
+                    let mut report = r.report.clone();
+                    report.repeating = repeats
+                        .names()
+                        .iter()
+                        .map(|plugin| modlog::package(plugin, &mods))
+                        .collect();
+                    report
+                });
                 {
                     let mut health = state.health.lock().unwrap();
                     if health.round != round {
@@ -126,13 +149,14 @@ pub fn watch(state: &AppState, launched: Launched) {
                 // Sem registro não dá para afirmar nada.
                 if let Some(report) = report {
                     share(&state, &launched, &report);
-                    if report != told {
+                    let names = names(&report);
+                    if names != told {
                         let checked = Checked {
                             profile: launched.profile.clone(),
                             report: report.clone(),
                         };
                         let _ = handle.emit("mods-checked", checked);
-                        told = report;
+                        told = names;
                     }
                 }
             } else if state.health.lock().unwrap().round != round {
@@ -147,6 +171,21 @@ pub fn watch(state: &AppState, launched: Launched) {
             health.pending = false;
         }
     });
+}
+
+/// Quem está em cada lista, sem o "(12 erros)".
+fn names(report: &ModReport) -> Vec<String> {
+    let lists = [&report.failed, &report.errored, &report.repeating];
+    lists
+        .iter()
+        .enumerate()
+        .flat_map(|(list, names)| {
+            names.iter().map(move |name| {
+                let name = name.split(" (").next().unwrap_or(name);
+                format!("{list} {name}")
+            })
+        })
+        .collect()
 }
 
 /// Na party deste jogo, o anfitrião fica sabendo.

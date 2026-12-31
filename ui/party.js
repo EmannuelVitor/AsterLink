@@ -60,11 +60,14 @@ const partyCall = async (command, args) => {
   await refreshParty();
 };
 
-const hasTrouble = (mods) => Boolean(mods && (mods.failed.length || mods.errored.length));
+const hasTrouble = (mods) => Boolean(mods && (mods.failed.length || mods.errored.length || mods.repeating?.length));
+const REPEATING = "Repetindo erro, pode derrubar o FPS";
 
 /** Uma frase: quem não carregou e quem deu erro. */
 function troubleText(mods) {
   const parts = [];
+  // O que pesa no jogo vem primeiro: o aviso do Windows corta o fim.
+  if (mods.repeating?.length) parts.push(`${REPEATING}: ${mods.repeating.join(", ")}`);
   if (mods.failed.length) parts.push(`Não carregou: ${mods.failed.join(", ")}`);
   if (mods.errored.length) parts.push(`Deu erro: ${mods.errored.join(", ")}`);
   return parts.join(". ");
@@ -74,6 +77,7 @@ function modsLine(mods) {
   if (!mods) return null;
   if (!hasTrouble(mods)) return el("p", { class: "muted small" }, "Mods carregados sem erro.");
   return el("div", { class: "trouble small" },
+    mods.repeating?.length ? el("p", {}, el("b", {}, `${REPEATING}: `), mods.repeating.join(", ")) : null,
     mods.failed.length ? el("p", {}, el("b", {}, "Não carregou: "), mods.failed.join(", ")) : null,
     mods.errored.length ? el("p", {}, el("b", {}, "Deu erro: "), mods.errored.join(", ")) : null);
 }

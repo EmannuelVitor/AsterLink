@@ -1048,12 +1048,14 @@ fn o_anfitriao_fica_sabendo_do_mod_que_falhou_no_amigo() {
     let report = ModReport {
         failed: vec!["Quebrado 1.0 (erro ao carregar)".into()],
         errored: vec!["x\u{7}".repeat(300)],
+        repeating: vec!["Sconeys-Gnomes".into()],
     };
     amigo.node.set_party_mods(report.clone());
     wait_until("o anfitrião saber dos mods", || seen().is_some());
     let got = seen().unwrap();
     assert_eq!(got.failed, report.failed);
     assert_eq!(got.errored, ["x".repeat(80)], "texto de fora chega limpo e curto");
+    assert_eq!(got.repeating, report.repeating);
     assert_eq!(amigo.node.party().unwrap().mods, Some(got), "o amigo vê o que mandou");
 
     dono.node.set_party_mods(ModReport::default());

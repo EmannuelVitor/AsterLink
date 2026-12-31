@@ -236,6 +236,8 @@ pub struct ModReport {
     pub failed: Vec<String>,
     /// Carregaram e depois escreveram erro.
     pub errored: Vec<String>,
+    /// Repetindo erro sem parar durante o jogo, o que costuma derrubar o FPS.
+    pub repeating: Vec<String>,
 }
 
 /// Como cada um está numa party.
