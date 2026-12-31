@@ -252,11 +252,11 @@ impl Node {
         (inner.on_change)();
     }
 
-    /// O anfitrião clicou em Jogar.
-    pub fn set_party_started(&self) {
+    /// Anfitrião: os convidados já podem abrir o jogo, ou voltam a esperar.
+    pub fn set_party_started(&self, started: bool) {
         if let Some(party) = self.party() {
             self.inner
-                .change_hosted(&party.id, |current| current.started = true);
+                .change_hosted(&party.id, |current| current.started = started);
         }
     }
 
@@ -301,7 +301,7 @@ impl Node {
 }
 
 impl Inner {
-    fn send_body(&self, friend: &str, body: &Body) {
+    pub(super) fn send_body(&self, friend: &str, body: &Body) {
         if let Ok(body) = self.seal_body(friend, body) {
             self.client().notify(ClientMsg::Signal {
                 to: friend.into(),

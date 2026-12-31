@@ -1,5 +1,6 @@
 //! Estado do app: configurações, catálogo, listas de mods e rede.
 
+use crate::activity::Playing;
 use crate::health::Health;
 use crate::party::Run;
 use anyhow::{anyhow, Context, Result};
@@ -8,14 +9,14 @@ use modlink_core::detect::{self, SteamApp};
 use modlink_core::http::{Fetch, Http};
 use modlink_core::manager::InstallEnv;
 use modlink_core::net::{Config, Node};
-use modlink_core::store::Index;
+use modlink_core::store::{Index, Indexes};
 use modlink_core::update::Update;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
 const CATALOG_TTL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -82,7 +83,7 @@ pub struct AppState {
     pub http: Http,
     pub settings: Mutex<Settings>,
     catalog: Mutex<Option<Arc<Catalog>>>,
-    indexes: Mutex<HashMap<String, Arc<Index>>>,
+    indexes: Mutex<Indexes>,
     pub network: Result<Node, String>,
     /// Último erro de sincronização de cada perfil ("jogo/perfil").
     pub sync_errors: Mutex<HashMap<String, String>>,
@@ -92,6 +93,8 @@ pub struct AppState {
     pub writing: Mutex<()>,
     pub party: Mutex<Run>,
     pub health: Mutex<Health>,
+    /// Jogo aberto daqui com mods, para os amigos verem.
+    pub playing: Mutex<Option<Playing>>,
 }
 
 fn data_dir() -> Result<PathBuf> {
@@ -148,13 +151,14 @@ impl AppState {
             http: Http::default(),
             settings: Mutex::new(settings),
             catalog: Mutex::new(None),
-            indexes: Mutex::new(HashMap::new()),
+            indexes: Mutex::default(),
             network,
             sync_errors: Mutex::new(HashMap::new()),
             update: Mutex::new(None),
             writing: Mutex::new(()),
             party: Mutex::default(),
             health: Mutex::default(),
+            playing: Mutex::default(),
         };
         state.save_settings()?;
         Ok(state)
@@ -221,11 +225,15 @@ impl AppState {
     }
 
     pub fn index(&self, game: &Game, force: bool) -> Result<Arc<Index>> {
-        if !force {
-            if let Some(index) = self.indexes.lock().unwrap().get(&game.id) {
-                return Ok(index.clone());
+        let released = {
+            let mut held = self.indexes.lock().unwrap();
+            if !force {
+                if let Some(index) = held.get(&game.id, Instant::now()) {
+                    return Ok(index);
+                }
             }
-        }
+            held.released(&game.id)
+        };
         let dir = self.data.join("games").join(&game.id).join("index");
         let stamp = dir.join("done");
         let load = || -> Result<Index> {
@@ -237,18 +245,23 @@ impl AppState {
             Ok(index)
         };
         let download = || -> Result<Index> {
-            let chunks = Index::download(&self.http, &game.index_url)?;
-            let mut index = Index::default();
             fs::create_dir_all(&dir)?;
+            let mut count = 0;
+            let index = Index::download(&self.http, &game.index_url, |i, chunk| {
+                count = i + 1;
+                Ok(fs::write(dir.join(format!("{i}.novo")), chunk)?)
+            })?;
+            // Só troca o que está em disco depois de baixar tudo.
             let _ = fs::remove_file(&stamp);
-            for (i, chunk) in chunks.iter().enumerate() {
-                index.add_chunk(chunk)?;
-                fs::write(dir.join(format!("{i}.json")), chunk)?;
+            for i in 0..count {
+                let new = dir.join(format!("{i}.novo"));
+                fs::rename(new, dir.join(format!("{i}.json")))?;
             }
-            fs::write(&stamp, chunks.len().to_string())?;
+            fs::write(&stamp, count.to_string())?;
             Ok(index)
         };
-        let index = if !force && fresh(&stamp, INDEX_TTL) {
+        // Solta para poupar memória, volta do disco sem baixar de novo.
+        let index = if !force && (released || fresh(&stamp, INDEX_TTL)) {
             load().or_else(|_| download())
         } else {
             match download() {
@@ -262,8 +275,13 @@ impl AppState {
         self.indexes
             .lock()
             .unwrap()
-            .insert(game.id.clone(), index.clone());
+            .put(&game.id, index.clone(), Instant::now());
         Ok(index)
+    }
+
+    /// Solta as listas de mods paradas há `idle`.
+    pub fn release_indexes(&self, idle: Duration) {
+        self.indexes.lock().unwrap().release(idle, Instant::now());
     }
 
     pub fn env<'a>(&'a self, catalog: &'a Catalog, game: &'a Game) -> InstallEnv<'a> {

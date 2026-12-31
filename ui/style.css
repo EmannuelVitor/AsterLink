@@ -875,15 +875,17 @@ body:is([data-view=friends],[data-view=settings]) #hints{background:var(--base);
 .swatch[aria-pressed=true]{border-color:#fff;box-shadow:0 0 0 2px var(--accent)}
 
 /* ---------- chat: o painel do canto ---------- */
-#chatdock { position: fixed; right: .8rem; bottom: .6rem; z-index: 20; width: min(22rem, calc(100vw - 1.6rem)); display: flex; flex-direction: column; background: #111830; border: 1px solid var(--line); border-radius: 1rem; box-shadow: 0 .8rem 2.4rem #000a; overflow: hidden; color: var(--ink); font-size: .9rem; }
+#chatdock { position: fixed; right: 0; bottom: 0; z-index: 20; width: min(22rem, calc(100vw - 1.6rem)); display: flex; flex-direction: column; background: #111830; border: 1px solid var(--line); border-width: 1px 0 0 1px; border-radius: 1rem 0 0 0; box-shadow: -.4rem -.4rem 1.8rem #0008; overflow: hidden; color: var(--ink); font-size: .9rem; }
 #chatdock[hidden] { display: none; }
 #chatdock.open { flex-direction: row; width: min(42rem, calc(100vw - 1.6rem)); height: min(32rem, calc(100vh - 6.5rem)); }
-@media (max-width: 1280px) { #chatdock { bottom: 4rem; } }
 body.has-dock #toasts { top: 6.2rem; bottom: auto; }
 #chatdock button { font: inherit; color: inherit; cursor: pointer; }
 #chatdock h2 { font-size: .95rem; margin: 0; padding: .8rem .9rem .5rem; text-transform: none; letter-spacing: 0; }
 .dock-title { display: flex; align-items: center; gap: .5rem; width: 100%; padding: .7rem .9rem; background: none; border: 0; font-weight: 700; text-align: left; }
 .dock-title .chevron { margin-left: auto; }
+.dock-last { display: block; width: 100%; padding: 0 .9rem .7rem; margin-top: -.3rem; background: none; border: 0; text-align: left; color: var(--tone); font-size: .82rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dock-last strong { color: var(--ink); margin-right: .45rem; }
+.dock-last.unread { color: var(--ink); font-weight: 600; }
 .chevron { display: inline-block; width: .55rem; height: .55rem; border: solid currentColor; border-width: 0 2px 2px 0; transform: translateY(-2px) rotate(45deg); }
 .dock-title[aria-expanded="false"] .chevron { transform: translateY(2px) rotate(-135deg); }
 .threads { display: flex; flex-direction: column; gap: 2px; padding: 0 .4rem .4rem; overflow-y: auto; max-height: 11.5rem; }
@@ -947,8 +949,25 @@ body.has-dock #toasts { top: 6.2rem; bottom: auto; }
 #chatdock .gif-chips button[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: var(--base); font-weight: 700; }
 .gif-grid { flex: 1; min-height: 0; display: flex; align-items: flex-start; gap: .35rem; overflow-y: auto; scrollbar-width: thin; }
 .gif-col { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: .35rem; }
-#chatdock .gif-grid button { display: block; flex: none; padding: 0; background: #0006; border: 2px solid transparent; border-radius: .6rem; overflow: hidden; }
-#chatdock .gif-grid button:is(:hover, :focus-visible) { border-color: var(--accent); outline: 0; }
+.gif-tile, .chat-gif-box { position: relative; }
+.gif-tile { flex: none; }
+.chat-gif-box { width: fit-content; max-width: 100%; }
+#chatdock .gif-pick { display: block; width: 100%; padding: 0; background: #0006; border: 2px solid transparent; border-radius: .6rem; overflow: hidden; }
+#chatdock .gif-pick:is(:hover, :focus-visible) { border-color: var(--accent); outline: 0; }
+/* Coração e pasta por cima do GIF, quando o ponteiro ou o foco chegam nele. */
+#chatdock :is(.gif-heart, .gif-tag) { position: absolute; top: .3rem; display: grid; place-items: center; width: 1.7rem; height: 1.7rem; padding: 0; border: 1px solid #ffffff40; border-radius: 50%; background: #080d20c9; color: #fff; opacity: 0; }
+#chatdock .gif-heart { right: .3rem; }
+#chatdock .gif-tag { left: .3rem; opacity: 1; }
+:is(.gif-heart, .gif-tag) .glyph { width: .95rem; height: .95rem; }
+#chatdock :is(.gif-tile, .chat-gif-box):is(:hover, :focus-within) :is(.gif-heart, .gif-tag) { opacity: 1; }
+#chatdock .gif-tile .gif-heart[aria-pressed=true] { opacity: 1; color: var(--accent); }
+#chatdock .chat-gif-box .gif-heart[aria-pressed=true] { color: var(--accent); }
+#chatdock :is(.gif-heart, .gif-tag):is(:hover, :focus-visible) { border-color: var(--accent); }
+@media (hover: none) { #chatdock :is(.gif-heart, .gif-tag) { opacity: 1; } }
+.gif-folders { align-items: center; }
+.gif-folders[hidden] { display: none; }
+.gif-folders span { flex: none; color: var(--tone); font-size: .78rem; }
+#chatdock .gif-folders .input { flex: 1; min-width: 8rem; padding: .25rem .6rem; font-size: .8rem; }
 .gif-grid img { display: block; width: 100%; height: auto; min-height: 2.5rem; object-fit: cover; }
 .gif-status { margin: 0; color: var(--tone); font-size: .72rem; }
 .gif-status:empty { display: none; }
@@ -1042,3 +1061,46 @@ input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 1.2re
 .trouble { color: var(--warn); margin-top: .25rem; overflow-wrap: anywhere; }
 .trouble p { margin: 0; }
 .trouble-list { margin: .3rem 0 0; padding-left: 1.2rem; max-height: min(10rem, 24vh); overflow: auto; overflow-wrap: anywhere; }
+
+/* ---------- seus modpacks ---------- */
+.packs { display: flex; flex-direction: column; gap: .8rem; }
+.pack { display: flex; align-items: center; gap: 1.2rem; padding: .9rem; background: #111830cc; border: 1px solid var(--line); border-radius: .9rem; }
+.pack-cover { position: relative; flex: none; width: 13rem; aspect-ratio: 460 / 215; border-radius: .6rem; overflow: hidden; background: var(--control); }
+.pack-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: .3rem; }
+.space-page .pack-info :is(h2, p) { margin: 0; }
+.pack-icons { display: flex; flex-wrap: wrap; gap: .3rem; }
+.pack-icons .icon { width: 2rem; height: 2rem; border-radius: .4rem; }
+.space-page .pack-names { font-size: .85rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pack-actions { flex: none; display: flex; flex-direction: column; gap: .5rem; }
+@media (max-width: 760px) { .pack { flex-wrap: wrap; } .pack-cover { width: 9rem; } .pack-info { flex-basis: 12rem; } .pack-actions { flex-direction: row; width: 100%; } }
+
+/* ---------- aviso da party ---------- */
+.party-notice { --tint: var(--accent-2); display: flex; align-items: flex-start; gap: .9rem; padding: 1rem 1.1rem; border-radius: .9rem; border: 1px solid color-mix(in srgb, var(--tint) 38%, transparent); background: linear-gradient(135deg, color-mix(in srgb, var(--tint) 17%, transparent), color-mix(in srgb, var(--tint) 4%, transparent)); }
+.party-notice.alert { --tint: #ffc58f; }
+.notice-icon { position: relative; flex: none; display: grid; place-items: center; width: 2.6rem; height: 2.6rem; border-radius: 50%; background: color-mix(in srgb, var(--tint) 20%, transparent); color: var(--tint); }
+.notice-icon svg { width: 1.45rem; height: 1.45rem; }
+.notice-body { display: flex; flex-direction: column; align-items: flex-start; gap: .25rem; min-width: 0; }
+.notice-body b { font-size: 1rem; line-height: 1.35; }
+.notice-body > span { color: var(--muted); font-size: .86rem; line-height: 1.45; }
+.notice-body .btn { margin-top: .55rem; }
+/* Só a espera se mexe: um anel em volta do relógio. */
+body:not(.still) .party-notice.wait .notice-icon::after { content: ""; position: absolute; inset: -1px; border-radius: 50%; border: 2px solid var(--tint); animation: waiting 1.8s ease-out infinite; }
+@keyframes waiting { from { opacity: .8; transform: scale(1); } to { opacity: 0; transform: scale(1.45); } }
+.notice-ring { width: 1.3rem; height: 1.3rem; border: 2px solid color-mix(in srgb, var(--tint) 30%, transparent); border-top-color: var(--tint); border-radius: 50%; animation: spin .9s linear infinite; }
+
+/* Cinco abas e o aviso de party na mesma barra: nada quebra linha. */
+@media (min-width: 901px) { #topbar { grid-template-columns: minmax(max-content, 1fr) auto minmax(max-content, 1fr); column-gap: 1rem; } }
+#party, #update, #netstate { white-space: nowrap; }
+#party { max-width: 16rem; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 1750px) { #party:not([hidden]) ~ #netstate, #update:not([hidden]) ~ #netstate { display: none; } }
+@media (max-width: 1500px) { #topbar nav { gap: .9rem; } #party { max-width: 7rem; } }
+@media (max-width: 1250px) { #topbar .brand span, #topbar .pad-only { display: none; } #topbar .nav .glyph { display: none; } #party { max-width: 5rem; } }
+
+/* ---------- atividade dos amigos ---------- */
+#playing { display: flex; flex-direction: column; gap: .6rem; margin-bottom: 1.6rem; }
+#playing > p { margin: 0; }
+.activity { display: flex; align-items: center; gap: 1rem; padding: .7rem; background: #111830cc; border: 1px solid var(--line); border-radius: .9rem; }
+.activity .pack-cover { width: 9rem; }
+.activity-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.activity-copy strong { font-size: 1.02rem; }
+.activity-copy small { color: var(--muted); }

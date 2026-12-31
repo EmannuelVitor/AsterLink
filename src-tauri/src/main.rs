@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod activity;
 mod autosync;
 mod chat;
 mod commands;
@@ -8,8 +9,18 @@ mod health;
 mod party;
 mod state;
 
+use std::time::Duration;
 use tauri::webview::PageLoadEvent;
 use tauri::Manager;
+
+/// A lista de mods de um jogo passa de 600 MB: não fica na memória à toa.
+fn release_idle_lists(app: tauri::AppHandle) {
+    const MINUTE: Duration = Duration::from_secs(60);
+    std::thread::spawn(move || loop {
+        std::thread::sleep(MINUTE);
+        app.state::<state::AppState>().release_indexes(5 * MINUTE);
+    });
+}
 
 fn main() {
     let mut builder = tauri::Builder::default();
@@ -33,7 +44,9 @@ fn main() {
             app.manage(state);
             autosync::start(app.handle().clone());
             party::start(app.handle().clone());
+            activity::start(app.handle().clone());
             desktop::start(app.handle())?;
+            release_idle_lists(app.handle().clone());
             Ok(())
         })
         .on_window_event(desktop::window_event)
@@ -49,6 +62,8 @@ fn main() {
             commands::profiles,
             commands::create_profile,
             commands::delete_profile,
+            commands::rename_profile,
+            commands::modpacks,
             commands::installed,
             commands::search,
             commands::refresh_mods,
@@ -90,6 +105,7 @@ fn main() {
             party::party_retry,
             party::party_open,
             party::party_enter,
+            party::party_start_anyway,
             chat::chat_open,
             chat::chat_send,
             chat::chat_clear,

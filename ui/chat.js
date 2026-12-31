@@ -33,9 +33,11 @@ const threads = () =>
 const face = (friend) =>
   el("span", { class: `face ${friend.online ? "online" : ""}` }, portrait(friend));
 
+const previewText = (last) => `${last.mine ? "Você: " : ""}${last.text || "GIF"}`;
+
 function threadRow(friend) {
   const last = friend.last;
-  const preview = !last ? "Sem mensagens" : `${last.mine ? "Você: " : ""}${last.text || "GIF"}`;
+  const preview = last ? previewText(last) : "Sem mensagens";
   return el(
     "button",
     {
@@ -55,6 +57,30 @@ function threadRow(friend) {
 
 /* ----- o painel ----- */
 
+/** Fechado, o painel ainda mostra a mensagem mais recente. */
+function lastLine(friend) {
+  if (!friend?.last) return null;
+  return el(
+    "button",
+    {
+      type: "button",
+      class: `dock-last ${friend.unread ? "unread" : ""}`,
+      "data-key": "dock-last",
+      onclick: () => openChat(friend),
+    },
+    el("strong", {}, friend.name),
+    previewText(friend.last),
+  );
+}
+
+/** Preso no canto. Se for cobrir as dicas de teclas, senta em cima delas. */
+function placeDock(box) {
+  const bar = document.getElementById("hints");
+  const keys = bar.lastElementChild;
+  const clash = bar.offsetHeight > 0 && keys && keys.getBoundingClientRect().right > box.getBoundingClientRect().left;
+  box.style.bottom = clash ? `${bar.offsetHeight}px` : "0px";
+}
+
 function renderDock() {
   const box = dock();
   const visible = !app.info.network_error && app.net.friends.length > 0;
@@ -66,6 +92,7 @@ function renderDock() {
     return;
   }
   box.classList.toggle("open", !!chatOpen);
+  placeDock(box);
   if (chatOpen) {
     const friend = app.net.friends.find((f) => f.id === chatOpen.id);
     swap(chatOpen.list, threads().map(threadRow));
@@ -99,7 +126,7 @@ function renderDock() {
       unread ? el("b", { class: "count" }, String(unread)) : null,
       el("span", { class: "chevron", "aria-hidden": "true" }),
     ),
-    folded ? null : el("div", { class: "threads" }, threads().map(threadRow)),
+    folded ? lastLine(threads()[0]) : el("div", { class: "threads" }, threads().map(threadRow)),
   );
   // Só o que o painel cobre da página vira espaço embaixo. Na tela do jogo,
   // a lista aberta passa por cima em vez de encolher o menu.
@@ -137,9 +164,11 @@ function gifImage(gif) {
       onload: () => toBottom(chatOpen),
     });
   };
-  if (!gifsHidden()) return image();
+  const kept = (img) =>
+    el("div", { class: "chat-gif-box" }, img, gifHeart(gif, () => chatOpen?.refreshGifs()));
+  if (!gifsHidden()) return kept(image());
   // Sem baixar nada do Klipy até a pessoa pedir.
-  const show = button("Mostrar GIF", () => show.replaceWith(image()), "ghost", { "data-key": `gif:${gif.url}` });
+  const show = button("Mostrar GIF", () => show.replaceWith(kept(image())), "ghost", { "data-key": `gif:${gif.url}` });
   return show;
 }
 
@@ -214,12 +243,58 @@ const GIF_SHORTCUTS = ["Oi", "Kkk", "Boa", "Bora", "Raiva", "Triste", "Amor", "T
 // Respostas já vistas nesta abertura do app: o Klipy limita os pedidos por hora.
 const gifCache = new Map();
 
-function recentGifs() {
+// Recentes, favoritos e categorias ficam só neste PC.
+function storedList(key) {
   try {
-    return JSON.parse(localStorage.getItem("asterlink.gifs.recent")) || [];
+    return JSON.parse(localStorage.getItem(key)) || [];
   } catch {
     return [];
   }
+}
+
+const keepList = (key, list) => localStorage.setItem(key, JSON.stringify(list));
+const FAVORITE_GIFS = "asterlink.gifs.favorites";
+const GIF_CATEGORIES = "asterlink.gifs.categories";
+const recentGifs = () => storedList("asterlink.gifs.recent");
+const favoriteGifs = () => storedList(FAVORITE_GIFS);
+const gifCategories = () => storedList(GIF_CATEGORIES);
+const isFavoriteGif = (url) => favoriteGifs().some((gif) => gif.url === url);
+const heartName = (on) => (on ? "Tirar dos favoritos" : "Favoritar GIF");
+
+function toggleFavoriteGif({ url, preview, width, height, title = "" }) {
+  const list = favoriteGifs();
+  const rest = list.filter((other) => other.url !== url);
+  const added = { url, preview: preview || url, width, height, title, tags: [] };
+  keepList(FAVORITE_GIFS, rest.length < list.length ? rest : [added, ...rest]);
+}
+
+/** O coração de um GIF, no painel e na conversa. */
+function gifHeart(gif, after) {
+  const on = isFavoriteGif(gif.url);
+  return el(
+    "button",
+    {
+      type: "button",
+      class: "gif-heart",
+      "data-fav": gif.url,
+      "data-key": `fav:${gif.url}`,
+      "aria-pressed": String(on),
+      "aria-label": heartName(on),
+      title: heartName(on),
+      onclick: () => {
+        toggleFavoriteGif(gif);
+        // O mesmo GIF pode estar no painel e na conversa.
+        for (const other of document.querySelectorAll("#chatdock [data-fav]")) {
+          const marked = isFavoriteGif(other.dataset.fav);
+          other.setAttribute("aria-pressed", String(marked));
+          other.setAttribute("aria-label", heartName(marked));
+          other.title = heartName(marked);
+        }
+        after();
+      },
+    },
+    glyph("heart"),
+  );
 }
 
 function rememberGif(item) {
@@ -232,9 +307,15 @@ function gifPanel() {
   const chips = el("div", { class: "gif-chips" });
   const grid = el("div", { class: "gif-grid" });
   const status = el("p", { class: "gif-status" });
-  // O que está na tela: a busca ("" são os em alta), ou os recentes.
+  const folders = el("div", { class: "gif-chips gif-folders", hidden: true });
+  // O que está na tela: a busca ("" são os em alta), os recentes ou os favoritos.
   let query = "";
   let recents = false;
+  let favorites = false;
+  let folder = "";
+  // O favorito que está sendo posto em categorias, e o campo de categoria nova.
+  let tagging = "";
+  let naming = false;
   let page = 1;
   let hasNext = false;
   let loading = false;
@@ -245,12 +326,14 @@ function gifPanel() {
   function tile(item) {
     const gif = { url: item.url, preview: item.preview, width: item.width, height: item.height };
     const image = el("img", { src: item.preview, alt: "", loading: "lazy" });
+    const heart = gifHeart({ ...gif, title: item.title }, () => (favorites ? showFavorites() : drawChips()));
     // Cada GIF no seu formato, sem cortar as pontas.
     if (item.width && item.height) image.style.aspectRatio = `${item.width} / ${item.height}`;
-    return el(
+    const pickGif = el(
       "button",
       {
         type: "button",
+        class: "gif-pick",
         title: item.title,
         "aria-label": item.title || "GIF",
         "data-key": `pick:${item.url}`,
@@ -263,6 +346,26 @@ function gifPanel() {
       },
       image,
     );
+    const tag = favorites
+      ? el(
+          "button",
+          {
+            type: "button",
+            class: "gif-tag",
+            "data-key": `tag:${item.url}`,
+            "aria-label": "Categorias deste GIF",
+            title: "Categorias deste GIF",
+            onclick: () => {
+              tagging = item.url;
+              naming = false;
+              drawFolders();
+              folders.querySelector("button")?.focus();
+            },
+          },
+          glyph("folder"),
+        )
+      : null;
+    return el("div", { class: "gif-tile" }, pickGif, heart, tag);
   }
 
   /** Cada um vai para a coluna mais baixa: o que já está na tela não se mexe. */
@@ -274,9 +377,9 @@ function gifPanel() {
     }
   }
 
-  function fill(items) {
+  function fill(items, empty = "Nada encontrado.") {
     heights = [0, 0, 0];
-    if (!items.length) return swap(grid, el("p", { class: "empty" }, "Nada encontrado."));
+    if (!items.length) return swap(grid, el("p", { class: "empty" }, empty));
     swap(grid, heights.map(() => el("div", { class: "gif-col" })));
     place(items);
   }
@@ -286,9 +389,131 @@ function gifPanel() {
       el("button", { type: "button", "aria-pressed": String(on), "data-key": `gif-chip:${label}`, onclick: run }, label);
     swap(
       chips,
-      chip("Em alta", !recents && !query, () => pick("")),
+      chip("Em alta", !recents && !favorites && !query, () => pick("")),
+      chip("Favoritos", favorites, () => {
+        tagging = "";
+        naming = false;
+        showFavorites();
+      }),
       recentGifs().length ? chip("Recentes", recents, showRecents) : null,
-      GIF_SHORTCUTS.map((word) => chip(word, !recents && query === word, () => pick(word))),
+      GIF_SHORTCUTS.map((word) => chip(word, !recents && !favorites && query === word, () => pick(word))),
+    );
+  }
+
+  /** A segunda fileira dos favoritos: categorias, ou onde pôr um GIF. */
+  function drawFolders() {
+    folders.hidden = !favorites;
+    if (!favorites) return swap(folders);
+    const names = gifCategories();
+    const option = (label, key, run, on) =>
+      el("button", { type: "button", "data-key": key, "aria-pressed": on === undefined ? null : String(on), onclick: run }, label);
+    const create = option("+ Categoria", "gif-folder-new", () => {
+      naming = true;
+      drawFolders();
+      folders.querySelector("input").focus();
+    });
+    if (naming) {
+      const field = el("input", {
+        class: "input",
+        placeholder: "Nome da categoria",
+        "aria-label": "Nome da categoria",
+        maxLength: 20,
+        "data-key": "gif-folder-name",
+      });
+      const cancel = () => {
+        naming = false;
+        drawFolders();
+      };
+      field.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter" && e.key !== "Escape") return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.key === "Enter") createFolder(field.value);
+        else cancel();
+      });
+      return swap(folders, field, option("Criar", "gif-folder-create", () => createFolder(field.value)), option("Cancelar", "gif-folder-cancel", cancel));
+    }
+    const gif = favoriteGifs().find((other) => other.url === tagging);
+    if (gif) {
+      return swap(
+        folders,
+        el("span", {}, "Pôr em:"),
+        names.map((name) => option(name, `gif-tag-pick:${name}`, () => toggleTag(gif.url, name), gif.tags.includes(name))),
+        create,
+        option("Pronto", "gif-tag-done", () => {
+          tagging = "";
+          showFavorites();
+        }),
+      );
+    }
+    const open = (name) => () => {
+      folder = name;
+      showFavorites();
+    };
+    swap(
+      folders,
+      option("Todos", "gif-folder:Todos", open(""), !folder),
+      names.map((name) => option(name, `gif-folder:${name}`, open(name), folder === name)),
+      create,
+      folder ? option("Apagar categoria", "gif-folder-delete", deleteFolder) : null,
+    );
+  }
+
+  function toggleTag(url, name) {
+    const list = favoriteGifs().map((gif) => {
+      if (gif.url !== url) return gif;
+      const tags = gif.tags.includes(name) ? gif.tags.filter((t) => t !== name) : [...gif.tags, name];
+      return { ...gif, tags };
+    });
+    keepList(FAVORITE_GIFS, list);
+    drawFolders();
+  }
+
+  function createFolder(value) {
+    const name = value.trim();
+    naming = false;
+    if (!name) return drawFolders();
+    const names = gifCategories();
+    const known = names.find((other) => other.toLowerCase() === name.toLowerCase());
+    if (!known) keepList(GIF_CATEGORIES, [...names, name]);
+    const chosen = known ?? name;
+    // Criada enquanto punha um GIF: ele já entra nela.
+    if (tagging) {
+      const gif = favoriteGifs().find((other) => other.url === tagging);
+      if (gif && !gif.tags.includes(chosen)) return toggleTag(tagging, chosen);
+      return drawFolders();
+    }
+    folder = chosen;
+    showFavorites();
+  }
+
+  /** Apaga só a categoria: os GIFs continuam favoritos. */
+  function deleteFolder() {
+    keepList(GIF_CATEGORIES, gifCategories().filter((name) => name !== folder));
+    keepList(FAVORITE_GIFS, favoriteGifs().map((gif) => ({ ...gif, tags: gif.tags.filter((name) => name !== folder) })));
+    folder = "";
+    showFavorites();
+  }
+
+  /** Para a busca que estiver a caminho: o que vem a seguir é deste PC. */
+  function showLocal() {
+    clearTimeout(timer);
+    asked++;
+    loading = hasNext = false;
+    status.textContent = "";
+    search.value = "";
+  }
+
+  function showFavorites() {
+    showLocal();
+    if (!favorites) grid.scrollTop = 0;
+    recents = false;
+    favorites = true;
+    drawChips();
+    drawFolders();
+    fill(
+      favoriteGifs().filter((gif) => !folder || gif.tags.includes(folder)),
+      folder ? "Vazia. Em Todos, use a pasta de um GIF para pôr aqui." : "Toque no coração de um GIF para guardar aqui.",
     );
   }
 
@@ -298,14 +523,12 @@ function gifPanel() {
   }
 
   function showRecents() {
-    clearTimeout(timer);
-    asked++;
+    showLocal();
     recents = true;
-    loading = hasNext = false;
-    status.textContent = "";
-    search.value = "";
+    favorites = false;
     grid.scrollTop = 0;
     drawChips();
+    drawFolders();
     fill(recentGifs());
   }
 
@@ -313,9 +536,10 @@ function gifPanel() {
     clearTimeout(timer);
     const mine = ++asked;
     query = word;
-    recents = false;
+    recents = favorites = false;
     loading = true;
     drawChips();
+    drawFolders();
     if (next === 1) {
       grid.scrollTop = 0;
       swap(grid, spinner());
@@ -361,11 +585,15 @@ function gifPanel() {
     { class: "gif-panel", hidden: true },
     search,
     chips,
+    folders,
     grid,
     status,
     el("small", { class: "gif-credit" }, "Powered by KLIPY"),
   );
-  return { panel, search, load: () => (recents ? showRecents() : load(query)) };
+  const reopen = () => (favorites ? showFavorites() : recents ? showRecents() : load(query));
+  // Um coração tocado na conversa muda o que os favoritos mostram.
+  const refresh = () => (favorites ? showFavorites() : drawChips());
+  return { panel, search, load: reopen, refresh };
 }
 
 function chatOptions() {
@@ -421,7 +649,7 @@ function openChat(friend) {
     }
   }, "gif-toggle", { "data-key": "chat-gif", hidden: true });
 
-  chatOpen = { id: friend.id, log, list, head, notice, input, send, gif, panel: gifs.panel, stick: true };
+  chatOpen = { id: friend.id, log, list, head, notice, input, send, gif, panel: gifs.panel, refreshGifs: gifs.refresh, stick: true };
   const open = chatOpen;
   log.addEventListener("scroll", () => (open.stick = log.scrollHeight - log.scrollTop - log.clientHeight < 40));
   // Abrir o GIF ou mudar a janela encolhe a conversa: o fim continua à vista.

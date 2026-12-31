@@ -13,6 +13,8 @@ Os jogos instalados pela Steam aparecem sozinhos.
 1. Escolha o jogo, abra **Buscar mods** e clique em **Instalar**.
 2. Clique em **Jogar**. O jogo abre pela Steam, com os mods do perfil.
 
+A aba **Seus modpacks** junta os perfis de todos os jogos, para abrir ou renomear.
+
 Controles: setas ou direcional, Enter ou A, Esc ou B, Q/E ou LB/RB para trocar de aba, F11 para tela cheia. Para digitar, use o teclado.
 
 ## Amigos e modpack sincronizado
@@ -39,7 +41,7 @@ O perfil seguido fica igual ao do dono: mods, versões, ligado ou desligado e co
 
 ### Party
 
-Na tela do jogo, **Criar party** chama os amigos que estão online. Quem entra ganha um perfil igual ao seu; quando você clica em **Jogar**, o jogo abre no PC de cada um.
+Na tela do jogo, **Criar party** chama os amigos que estão online. Quem entra ganha um perfil igual ao seu. Quando você clica em **Jogar**, o app confere os seus mods; se carregaram sem erro, o jogo abre no PC de cada um. Se algum falhou, os convidados seguem esperando até você corrigir ou usar **Chamar assim mesmo**.
 
 Para entrar sozinho na sua sala, o app pergunta à Steam instalada onde você está (os dois precisam ser amigos na Steam). É um uso não oficial, que uma atualização da Steam pode quebrar. O jeito de entrar varia por jogo:
 
@@ -52,6 +54,10 @@ Se nada disso funcionar, o anfitrião escreve o código da sala e ele aparece pa
 
 Com o jogo aberto, o app lê o registro do BepInEx e diz o nome do mod que não carregou ou deu erro. Numa party, o anfitrião também fica sabendo. Se um mod do convidado não carregou, a entrada automática dele para, e o botão **Entrar na sala** continua valendo.
 
+### Quem está jogando
+
+Em **Amigos**, a lista **Jogando com mods** mostra o jogo e o modpack de quem abriu um jogo com mods pelo AsterLink. Quem está invisível não aparece.
+
 ### Avisos e bandeja
 
 Fechar a janela deixa o app na bandeja do Windows, avisando de mensagens, pedidos de amizade e convites. Para sair, clique com o botão direito no ícone e em **Sair**. As duas coisas podem ser desligadas em **Ajustes → Conexão e avisos**.
@@ -60,7 +66,7 @@ Fechar a janela deixa o app na bandeja do Windows, avisando de mensagens, pedido
 
 Em **Amigos → Conversar**. A mensagem sai cifrada do seu PC e, se o amigo estiver fora, espera no servidor por até **3 dias**; depois de entregue (ou vencido o prazo) é apagada. O histórico fica só no PC de cada um.
 
-Os GIFs vêm do Klipy. O dono do servidor cria uma chave gratuita em [partner.klipy.com](https://partner.klipy.com) e a guarda nele (`npx wrangler secret put KLIPY_KEY`); o passo a passo está no [guia do servidor](docs/guia/ASTERLINK-servidor-proprio.pdf). Sem chave, o chat é só texto.
+Os GIFs vêm do Klipy. Dá para marcar favoritos e separar em categorias, guardados só no seu PC. O dono do servidor cria uma chave gratuita em [partner.klipy.com](https://partner.klipy.com) e a guarda nele (`npx wrangler secret put KLIPY_KEY`); o passo a passo está no [guia do servidor](docs/guia/ASTERLINK-servidor-proprio.pdf). Sem chave, o chat é só texto.
 
 ### Perfil
 

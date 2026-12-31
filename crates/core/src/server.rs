@@ -20,6 +20,17 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(15);
 /// Quanto descansar quando não chegou nada.
 const POLL: Duration = Duration::from_millis(5);
+/// Sem nada indo nem vindo por este tempo, olha menos vezes.
+const IDLE_AFTER: Duration = Duration::from_secs(2);
+const IDLE_POLL: Duration = Duration::from_millis(50);
+
+fn rest(quiet: Duration) -> Duration {
+    if quiet < IDLE_AFTER {
+        POLL
+    } else {
+        IDLE_POLL
+    }
+}
 const FIRST_RETRY: Duration = Duration::from_secs(1);
 const LAST_RETRY: Duration = Duration::from_secs(60);
 
@@ -442,6 +453,8 @@ fn pump(
     // O servidor responde a cada sinal de vida; calado demais, a conexão morreu
     // sem avisar (PC hibernou, Wi-Fi trocou).
     let mut heard = Instant::now();
+    let mut busy = Instant::now();
+    let mut next = None;
     loop {
         if heard.elapsed() > silence {
             return Err(lost());
@@ -451,8 +464,9 @@ fn pump(
             let _ = socket.flush();
             return Ok(End::Changed);
         }
-        while let Ok(message) = queue.try_recv() {
+        while let Some(message) = next.take().or_else(|| queue.try_recv().ok()) {
             socket.send(message).map_err(|_| lost())?;
+            busy = Instant::now();
         }
         if alive.elapsed() >= Duration::from_millis(ALIVE_EVERY_MS) {
             let msg = ClientMsg::Alive;
@@ -463,6 +477,7 @@ fn pump(
         let incoming = read_now(socket);
         if incoming.is_ok() {
             heard = Instant::now();
+            busy = heard;
         }
         match incoming {
             Ok(Message::Text(text)) => dispatch(shared, text.as_str(), handler),
@@ -474,7 +489,10 @@ fn pump(
                 };
             }
             Ok(_) => {}
-            Err(tungstenite::Error::Io(e)) if timed_out(&e) => thread::sleep(POLL),
+            // O que sai acorda na hora; o que chega espera no máximo o descanso.
+            Err(tungstenite::Error::Io(e)) if timed_out(&e) => {
+                next = queue.recv_timeout(rest(busy.elapsed())).ok();
+            }
             Err(_) => return Err(lost()),
         }
     }
@@ -487,6 +505,13 @@ mod tests {
 
     /// Um servidor que aceita a conexão e nunca mais diz nada, como quando o
     /// PC hiberna ou o Wi-Fi troca.
+    #[test]
+    fn parado_o_cliente_olha_menos() {
+        assert_eq!(rest(Duration::ZERO), POLL);
+        assert_eq!(rest(Duration::from_millis(1999)), POLL);
+        assert_eq!(rest(Duration::from_secs(2)), Duration::from_millis(50));
+    }
+
     #[test]
     fn conexao_muda_e_percebida() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

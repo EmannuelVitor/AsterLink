@@ -8,7 +8,7 @@ use modlink_core::chat::{Content, Gif};
 use modlink_core::http::Fetch;
 use modlink_core::manager::{self, InstallEnv};
 use modlink_core::modlog::ModReport;
-use modlink_core::net::{Config, Node, PackInfo, Status, MAX_FRIENDS};
+use modlink_core::net::{Activity, Config, Node, PackInfo, Status, MAX_FRIENDS};
 use modlink_core::pack;
 use modlink_core::party::{Invite, Step};
 use modlink_core::profile::Profile;
@@ -407,6 +407,63 @@ fn local_mod(pc: &Pc) {
         ("mod.dll", "feito em casa"),
     ]);
     manager::install_local(&pc.env(), &mut pc.open("Turma"), &zip).unwrap();
+}
+
+#[test]
+fn renomear_nao_solta_quem_segue() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo) = owner_and_friend(&server, tmp.path());
+    dono.publish("Turma");
+    let name = amigo.follow(&dono, false);
+    amigo.sync(&name).unwrap().unwrap();
+    let slot = amigo.packs(&dono)[0].slot.clone();
+
+    Profile::rename(&dono.data, "REPO", "Turma", "Sexta").unwrap();
+    dono.node.rename_shared("REPO", "Turma", "Sexta").unwrap();
+    assert!(dono.node.is_shared("REPO", "Sexta"));
+    assert!(!dono.node.is_shared("REPO", "Turma"));
+    assert_eq!(dono.node.publish_changed(&|_| false), []);
+    wait_until("o nome novo chegar", || {
+        amigo.packs(&dono).iter().any(|p| p.profile == "Sexta")
+    });
+    let packs = amigo.packs(&dono);
+    assert_eq!(packs.len(), 1);
+    assert_eq!(packs[0].slot, slot, "o mesmo compartilhamento");
+}
+
+#[test]
+fn amigo_ve_o_que_o_outro_esta_jogando() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo) = owner_and_friend(&server, tmp.path());
+    let playing = Activity {
+        game_id: "REPO".into(),
+        profile: "Turma".into(),
+        mods: 1,
+    };
+    let seen = || {
+        let friends = amigo.node.friends().into_iter();
+        friends.filter(|f| f.id == dono.node.id()).find_map(|f| f.playing)
+    };
+    wait_until("o amigo ver o jogo", || {
+        dono.node.share_activity(Some(&playing));
+        seen() == Some(playing.clone())
+    });
+    wait_until("o amigo ver que parou", || {
+        dono.node.share_activity(None);
+        seen().is_none()
+    });
+    wait_until("o jogo de novo", || {
+        dono.node.share_activity(Some(&playing));
+        seen().is_some()
+    });
+    // Invisível não conta o que faz.
+    dono.node.set_visible(false);
+    wait_until("sumir", || {
+        dono.node.share_activity(Some(&playing));
+        seen().is_none()
+    });
 }
 
 #[test]
@@ -1028,8 +1085,12 @@ fn party_convite_aceito_aparece_para_os_dois() {
 
     amigo.node.set_party_step(Step::Ready);
     wait_until("o anfitrião ver pronto", || step_seen_by(&dono) == Some(Step::Ready));
-    dono.node.set_party_started();
+    dono.node.set_party_started(true);
     wait_until("o amigo saber que começou", || amigo.node.party().unwrap().started);
+    // A cada Jogar do anfitrião a conferência recomeça e os convidados voltam a esperar.
+    dono.node.set_party_started(false);
+    wait_until("o amigo voltar a esperar", || !amigo.node.party().unwrap().started);
+    dono.node.set_party_started(true);
     dono.node.set_party_code("ABC123");
     wait_until("o código chegar", || amigo.node.party().unwrap().code == "ABC123");
     let seen = amigo.node.party().unwrap();

@@ -4,6 +4,7 @@
 use crate::state::AppState;
 use modlink_core::detect;
 use modlink_core::modlog::{self, ModReport};
+use modlink_core::party::hold_reason;
 use serde::Serialize;
 use std::path::PathBuf;
 use std::thread;
@@ -65,6 +66,8 @@ pub fn watch(state: &AppState, launched: Launched) {
         let mut loaded_at = None;
         let mut seen_running = false;
         let mut told = ModReport::default();
+        // A party só ouve o primeiro veredito.
+        let mut decided = false;
         loop {
             thread::sleep(EVERY);
             let running = detect::running(&launched.exe_names);
@@ -78,6 +81,7 @@ pub fn watch(state: &AppState, launched: Launched) {
                 || started.elapsed() >= GIVE_UP
                 || closed;
             if due {
+                let complete = loaded_at.is_some();
                 let report = reading.map(|r| r.report);
                 {
                     let mut health = state.health.lock().unwrap();
@@ -86,6 +90,11 @@ pub fn watch(state: &AppState, launched: Launched) {
                     }
                     health.pending = false;
                     health.report = report.clone();
+                }
+                if !decided {
+                    decided = true;
+                    let why = hold_reason(running, complete, report.as_ref());
+                    crate::party::host_checked(&state, &launched.game, &launched.profile, why);
                 }
                 // Sem registro não dá para afirmar nada.
                 if let Some(report) = report {

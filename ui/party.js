@@ -141,7 +141,30 @@ function inviteCard(invite) {
   );
 }
 
-function hostView({ party, game_name, note }) {
+const NOTICE_ICONS = {
+  wait: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/>',
+  alert: '<path d="M12 3 2.5 20h19Z"/><path d="M12 10v4.5M12 17.4v.1"/>',
+};
+
+/** Um aviso com símbolo, título e, se preciso, o que dá para fazer. */
+function noticeCard(kind, title, text, action) {
+  let icon;
+  if (kind === "busy") {
+    icon = el("span", { class: "notice-ring" });
+  } else {
+    icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    for (const [key, value] of Object.entries({ viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 1.8, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" })) icon.setAttribute(key, value);
+    icon.innerHTML = NOTICE_ICONS[kind];
+  }
+  return el(
+    "div",
+    { class: `party-notice ${kind}`, role: "status" },
+    el("span", { class: "notice-icon" }, icon),
+    el("div", { class: "notice-body" }, el("b", {}, title), el("span", {}, text), action ?? null),
+  );
+}
+
+function hostView({ party, game_name, note, checking, held }) {
   const here = new Set(party.members.filter((m) => m.step !== "left").map((m) => m.id));
   const others = app.net.friends.filter((f) => f.online && !here.has(f.id));
   const code = el("input", {
@@ -155,8 +178,17 @@ function hostView({ party, game_name, note }) {
   });
   return [
     el("b", {}, `Sua party · ${game_name}`),
-    el("p", { class: "muted small" }, `Clique em ▶ Jogar no perfil "${party.profile}" e crie a sala no jogo. O jogo dos amigos abre sozinho.`),
+    el("p", { class: "muted small" }, `Clique em ▶ Jogar no perfil "${party.profile}" e crie a sala no jogo. O jogo dos amigos abre sozinho depois que os seus mods carregarem sem erro.`),
     note ? el("p", { class: "notice" }, note) : null,
+    checking ? noticeCard("busy", "Conferindo os seus mods", "Os amigos são chamados quando terminar.") : null,
+    held
+      ? noticeCard(
+          "alert",
+          held,
+          "Os amigos seguem esperando. Corrija e abra o jogo de novo, ou use Chamar assim mesmo.",
+          button("Chamar assim mesmo", () => partyCall("party_start_anyway"), "", { "data-key": "start-anyway" }),
+        )
+      : null,
     ownMods(party),
     party.members.length ? memberList(party.members) : el("p", { class: "muted" }, "Ninguém chamado ainda."),
     others.length
@@ -170,7 +202,6 @@ function hostView({ party, game_name, note }) {
 function guestStatus({ party, room, automatic }) {
   if (party.step === "no_game") return "Não achei o jogo neste PC.";
   if (party.step === "preparing") return "Preparando o modpack...";
-  if (!party.started) return `Tudo pronto. Esperando ${party.host_name} clicar em Jogar.`;
   if (!room) return "Esperando a sala do anfitrião...";
   return automatic
     ? "Sala encontrada. O pedido de entrada vai sozinho quando o jogo chegar ao menu."
@@ -180,10 +211,14 @@ function guestStatus({ party, room, automatic }) {
 function guestView(screen) {
   const { party, game_name, note, room, profile } = screen;
   const prepared = party.step === "ready" || party.step === "playing";
+  // Enquanto o anfitrião não passa na conferência dos mods.
+  const waiting = prepared && !party.started;
   const code = el("input", { class: "input", style: "width:100%", readOnly: true, value: party.code, "data-key": "party-code-shown" });
   return [
     el("b", {}, `Party de ${party.host_name} · ${game_name}`),
-    el("p", {}, guestStatus(screen)),
+    waiting
+      ? noticeCard("wait", "Aguardando o host abrir o jogo, por favor aguarde.", "Essa verificação impede que todos iniciem um modpack com erro.")
+      : el("p", {}, guestStatus(screen)),
     profile ? el("p", { class: "muted small" }, `Seu perfil nesta party: "${profile}".`) : null,
     note ? el("p", { class: "notice" }, note) : null,
     ownMods(party),
@@ -193,7 +228,7 @@ function guestView(screen) {
       "div",
       { class: "row" },
       room && prepared ? button("Entrar na sala", () => partyCall("party_enter"), "primary", { "data-key": "enter-room" }) : null,
-      prepared ? button("Abrir o jogo", () => partyCall("party_open"), "", { "data-key": "open-game" }) : null,
+      prepared && party.started ? button("Abrir o jogo", () => partyCall("party_open"), "", { "data-key": "open-game" }) : null,
       party.step === "preparing" && note ? button("Tentar de novo", () => partyCall("party_retry"), "primary", { "data-key": "retry" }) : null,
       button("Sair da party", () => partyCall("party_leave"), "ghost", { "data-key": "leave-party" }),
     ),

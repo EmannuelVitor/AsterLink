@@ -4,6 +4,8 @@ use crate::http::{gunzip, Fetch};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Version {
@@ -136,10 +138,22 @@ impl Index {
         Ok(())
     }
 
-    /// Baixa o índice e devolve os blocos em JSON, para quem chamou guardar em cache.
-    pub fn download(fetch: &dyn Fetch, index_url: &str) -> Result<Vec<String>> {
+    /// Baixa o índice. Cada bloco em JSON passa por `keep`, para quem chamou
+    /// guardar em disco, e é solto antes do próximo: juntos eles pesam centenas
+    /// de megas.
+    pub fn download(
+        fetch: &dyn Fetch,
+        index_url: &str,
+        mut keep: impl FnMut(usize, &str) -> Result<()>,
+    ) -> Result<Index> {
         let urls: Vec<String> = serde_json::from_str(&gunzip(fetch.get(index_url)?)?)?;
-        urls.iter().map(|url| gunzip(fetch.get(url)?)).collect()
+        let mut index = Index::default();
+        for (i, url) in urls.iter().enumerate() {
+            let chunk = gunzip(fetch.get(url)?)?;
+            index.add_chunk(&chunk)?;
+            keep(i, &chunk)?;
+        }
+        Ok(index)
     }
 
     pub fn len(&self) -> usize {
@@ -291,6 +305,39 @@ impl Index {
     }
 }
 
+/// As listas abertas. Cada uma ocupa centenas de megas, então a que ficou
+/// parada é solta; quem a pedir de novo a lê do disco.
+#[derive(Default)]
+pub struct Indexes {
+    /// Por jogo. `None`: já foi lida nesta vez e depois solta.
+    held: HashMap<String, (Option<Arc<Index>>, Instant)>,
+}
+
+impl Indexes {
+    pub fn get(&mut self, game: &str, now: Instant) -> Option<Arc<Index>> {
+        let (index, used) = self.held.get_mut(game)?;
+        *used = now;
+        index.clone()
+    }
+
+    pub fn released(&self, game: &str) -> bool {
+        matches!(self.held.get(game), Some((None, _)))
+    }
+
+    pub fn put(&mut self, game: &str, index: Arc<Index>, now: Instant) {
+        self.held.insert(game.to_string(), (Some(index), now));
+    }
+
+    /// Solta as que ninguém usa há `idle`; zero solta todas.
+    pub fn release(&mut self, idle: Duration, now: Instant) {
+        for (index, used) in self.held.values_mut() {
+            if now.saturating_duration_since(*used) >= idle {
+                *index = None;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -314,6 +361,49 @@ pub(crate) mod tests {
         let mut index = Index::default();
         index.add_chunk(&serde_json::to_string(&json).unwrap()).unwrap();
         index
+    }
+
+    #[test]
+    fn lista_parada_sai_da_memoria_e_fica_lembrada() {
+        let start = Instant::now();
+        let after = |secs| start + Duration::from_secs(secs);
+        let five_minutes = Duration::from_secs(300);
+        let mut held = Indexes::default();
+        assert!(held.get("lc", start).is_none());
+        assert!(!held.released("lc"));
+        held.put("lc", Arc::new(index(&[("A-a", "1.0.0", &[])])), start);
+        held.release(five_minutes, after(299));
+        assert!(held.get("lc", after(299)).is_some());
+        // Cada uso conta o prazo de novo.
+        held.release(five_minutes, after(500));
+        assert!(held.get("lc", after(500)).is_some());
+        held.release(five_minutes, after(800));
+        assert!(held.get("lc", after(800)).is_none());
+        assert!(held.released("lc"));
+    }
+
+    #[test]
+    fn a_lista_e_lida_um_bloco_por_vez() {
+        struct Store;
+        impl Fetch for Store {
+            fn get(&self, url: &str) -> Result<Vec<u8>> {
+                let text = match url {
+                    "i" => r#"["1","2"]"#.to_string(),
+                    n => format!(r#"[{{"full_name":"A-m{n}","name":"m{n}","owner":"A","versions":[]}}]"#),
+                };
+                let mut gz = flate2::write::GzEncoder::new(Vec::new(), Default::default());
+                std::io::Write::write_all(&mut gz, text.as_bytes())?;
+                Ok(gz.finish()?)
+            }
+        }
+        let mut seen = Vec::new();
+        let index = Index::download(&Store, "i", |i, chunk| {
+            seen.push((i, chunk.contains("A-m")));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(index.len(), 2);
+        assert_eq!(seen, [(0, true), (1, true)]);
     }
 
     fn want(name: &str) -> Want {

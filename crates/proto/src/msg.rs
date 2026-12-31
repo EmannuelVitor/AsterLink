@@ -197,6 +197,17 @@ pub enum Body {
     /// Do convidado para o anfitrião: o que o registro dos mods dele mostrou.
     /// Versões antigas não conhecem e deixam passar.
     PartyMods { party: String, report: ModReport },
+    /// O que a pessoa está jogando com mods; vazio quando parou. Versões
+    /// antigas não conhecem e deixam passar.
+    Activity { playing: Option<Activity> },
+}
+
+/// Um jogo aberto com mods.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Activity {
+    pub game_id: String,
+    pub profile: String,
+    pub mods: usize,
 }
 
 /// Nomes dos mods com problema. Nada do texto do registro viaja.

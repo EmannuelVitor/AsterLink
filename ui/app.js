@@ -161,8 +161,8 @@ function confirmBox(title, message, label, onYes) {
   ]);
 }
 
-function askText(title, placeholder, label, onText) {
-  const input = el("input", { class: "input", placeholder, maxLength: 64 });
+function askText(title, placeholder, label, onText, value = "") {
+  const input = el("input", { class: "input", placeholder, maxLength: 64, value });
   const submit = (close) => {
     const value = input.value.trim();
     if (!value) return;
@@ -178,7 +178,7 @@ function askText(title, placeholder, label, onText) {
 
 /* ---------- navegação ---------- */
 
-const VIEWS = ["games", "friends", "settings", "me"];
+const VIEWS = ["packs", "games", "friends", "settings", "me"];
 
 function show(view) {
   closeModal?.();
@@ -193,7 +193,7 @@ function show(view) {
   hints(document.body.classList.contains("using-pad"));
   dockPeek = false;
   if (app.info) renderDock();
-  ({ games: renderGames, game: renderGame, friends: renderFriends, settings: renderSettings, me: renderMe })[view]();
+  ({ packs: renderPacks, games: renderGames, game: renderGame, friends: renderFriends, settings: renderSettings, me: renderMe })[view]();
 }
 
 function goBack() {
@@ -204,7 +204,8 @@ function goBack() {
     chatOpen.gif.click();
     chatOpen.input.focus();
   } else if (chatOpen) collapseChat();
-  else if (app.view !== "games") show("games");
+  // De um jogo aberto pela lista de modpacks, volta para ela.
+  else if (app.view !== "games") show((app.view === "game" && app.back) || "games");
 }
 
 function changeTab(step) {
@@ -260,6 +261,7 @@ function glyph(key) {
   return svg;
 }
 for (const n of document.querySelectorAll('[data-icon]')) n.replaceChildren(glyph(n.dataset.icon));
+glyphs.folder='<path d="M3 7V5.5Q3 4 4.5 4H9l2.5 3h8Q21 7 21 8.5v10Q21 20 19.5 20h-15Q3 20 3 18.5Z"/>';
 glyphs.me=glyphs.user;
 for (const n of document.querySelectorAll('.nav')) n.prepend(glyph(n.dataset.view));
 
@@ -331,6 +333,32 @@ const systemMotion=matchMedia('(prefers-reduced-motion: reduce)');
 let userPaused=false;
 try { userPaused=localStorage.getItem('aster:paused')==='1'; } catch {}
 const motionAllowed=()=>!userPaused&&!systemMotion.matches;
+
+// Os enfeites em movimento avançam 60 vezes por segundo. Soltos, o navegador
+// os redesenha a cada quadro do monitor: a 180 Hz, o triplo do trabalho.
+const DECOR=new Set(['drift','levitate','orbit-light','glimmer','shiftstars','shoot']);
+let watched=null,bannerSeen=true,lastPace=performance.now();
+const bannerWatch=new IntersectionObserver(([entry])=>{bannerSeen=entry.isIntersecting});
+function paceDecor(){
+  const now=performance.now(),step=Math.min(now-lastPace,100);
+  lastPace=now;
+  const banner=document.querySelector('.banner');
+  if(banner!==watched){
+    bannerWatch.disconnect();
+    watched=banner;
+    bannerSeen=true;
+    if(banner) bannerWatch.observe(banner);
+  }
+  // Sem foco (o jogo na frente, outra janela em uso), ficam parados.
+  const move=document.hasFocus()&&!document.hidden&&!document.body.classList.contains('preparing');
+  for(const animation of document.getAnimations()){
+    if(!DECOR.has(animation.animationName)) continue;
+    if(animation.playState!=='paused') animation.pause();
+    if(!move||(!bannerSeen&&watched.contains(animation.effect.target))) continue;
+    animation.currentTime=(animation.currentTime??0)+step;
+  }
+}
+setInterval(paceDecor,1000/60);
 function reflectMotion(){
   document.body.classList.toggle("still",!motionAllowed());
   const control=document.querySelector('.motion');
@@ -494,6 +522,7 @@ async function openGame(game) {
   app.panel = "installed";
   app.query = { text: "", sort: "downloads", page: 0 };
   app.profile = localStorage.getItem(`profile:${game.id}`);
+  app.back = null;
   show("game");
 }
 
@@ -637,6 +666,7 @@ async function renderProfile() {
       "div",
       { class: "row" },
       button("Abrir pasta", () => call("open_folder", { game: game.id, profile: app.profile })),
+      button("Renomear", () => renameProfile(game.id, app.profile, (to) => { app.profile = to; renderGame(); })),
       button("Apagar perfil", removeProfile, "danger"),
     ),
     el("h2", {}, "Pasta do jogo"),
@@ -661,6 +691,88 @@ function newProfile() {
       renderGame();
     }
   });
+}
+
+function renameProfile(game, name, done) {
+  askText("Renomear modpack", "Nome do modpack", "Renomear", async (to) => {
+    const renamed = await call("rename_profile", { game, name, to });
+    if (renamed === undefined) return;
+    if (localStorage.getItem(`profile:${game}`) === name) localStorage.setItem(`profile:${game}`, renamed);
+    done(renamed);
+  }, name);
+}
+
+/* ---------- seus modpacks ---------- */
+
+async function renderPacks() {
+  backdrop(null);
+  const page = (...content) =>
+    el("div", { class: "space-page" }, el("div", { class: "page-title" }, el("h1", {}, "Seus modpacks")), ...content);
+  swap(main, page(spinner()));
+  if (!app.games.length) app.games = (await call("list_games")) || [];
+  const packs = await call("modpacks");
+  if (app.view !== "packs" || !packs) return;
+  const games = new Map(app.games.map((game) => [game.id, game]));
+  const sorted = packs
+    .filter((pack) => games.has(pack.game))
+    .sort((a, b) =>
+      games.get(a.game).name.localeCompare(games.get(b.game).name) || a.profile.localeCompare(b.profile));
+  swap(main, page(
+    sorted.length
+      ? el("div", { class: "packs" }, sorted.map((pack) => packRow(pack, games.get(pack.game))))
+      : el("p", {}, "Nenhum modpack ainda. Abra um jogo na Biblioteca e instale um mod."),
+  ));
+}
+
+/** A mesma capa da Biblioteca: arte de fundo e o nome do jogo por cima. */
+function packCover(game) {
+  const box = el("div", { class: "cover pack-cover" });
+  artOf(game).then((art) => {
+    const add = (src, cls) => src && box.append(el("img", { src, class: cls, alt: "" }));
+    add(art.hero || game.cover, "scene");
+    add(art.hero && art.logo, "wordmark");
+  });
+  return box;
+}
+
+function packRow(pack, game) {
+  const key = `${pack.game}/${pack.profile}`;
+  const names = pack.first.map(([full]) => full.slice(full.indexOf("-") + 1).replaceAll("_", " "));
+  const more = pack.mods - names.length;
+  const open = () => {
+    localStorage.setItem(`profile:${game.id}`, pack.profile);
+    openGame(game);
+    app.back = "packs";
+  };
+  return el(
+    "article",
+    { class: "pack" },
+    packCover(game),
+    el(
+      "div",
+      { class: "pack-info" },
+      el("h2", { class: "clip" }, pack.profile),
+      el("p", {}, `${game.name} · ${pack.mods} ${pack.mods === 1 ? "mod" : "mods"}`),
+      pack.mods
+        ? el("div", { class: "pack-icons" }, pack.first.map(([, icon]) => picture(icon)))
+        : null,
+      names.length ? el("p", { class: "pack-names" }, names.join(", ") + (more > 0 ? ` e mais ${more}` : "")) : null,
+      pack.follows || pack.shared
+        ? el(
+            "div",
+            { class: "row" },
+            pack.follows ? el("span", { class: "chip on" }, `acompanha ${pack.follows}`) : null,
+            pack.shared ? el("span", { class: "chip on" }, "compartilhado") : null,
+          )
+        : null,
+    ),
+    el(
+      "div",
+      { class: "pack-actions" },
+      button("Abrir", open, "primary", { "data-key": `open:${key}` }),
+      button("Renomear", () => renameProfile(pack.game, pack.profile, renderPacks), "", { "data-key": `rename:${key}` }),
+    ),
+  );
 }
 
 function removeProfile() {
@@ -1263,10 +1375,32 @@ function addFriend(){
 function peopleHeading(label,number){
   return el('h2',{class:'group-title'},label,number?el('span',{},number):null);
 }
+const gameName=id=>app.games.find(g=>g.id===id)?.name||id;
+
+/** Quem está com um jogo aberto com mods, e em qual modpack. */
+function playingSection(box){
+  const playing=app.net.friends.filter(f=>f.online&&f.playing);
+  const rows=playing.map(f=>{
+    const {game_id,profile,mods}=f.playing;
+    const game=app.games.find(g=>g.id===game_id);
+    return el('article',{class:'activity'},
+      game?packCover(game):el('div',{class:'cover pack-cover'}),
+      el('div',{class:'activity-copy'},
+        el('strong',{class:'clip'},f.name),
+        el('span',{class:'clip'},gameName(game_id)),
+        el('small',{class:'clip'},`${profile} · ${mods} ${mods===1?'mod':'mods'}`)),
+      pictogram('packs','Modpacks',()=>friendPacks(f),'open-pack',{'data-key':'now:'+f.id}));
+  });
+  swap(box,peopleHeading('Jogando com mods',rows.length?String(rows.length):''),
+    rows.length?rows:el('p',{class:'muted small'},'Nenhum amigo jogando com mods agora.'));
+}
+
 function friendsLive(){
   const boxes=['server','requests','friends','outgoing'].map(id=>document.getElementById(id));
   if(boxes.some(box=>!box))return;
   const [server,requests,friends,outgoing]=boxes;
+  const now=document.getElementById('playing');
+  if(now) playingSection(now);
   const {state}=app.net.status;
   const trouble=serverTrouble();
   swap(server,
@@ -1303,7 +1437,7 @@ function friendsLive(){
   const incomingFocused=requests.contains(document.activeElement);
   swap(requests,requestRows.length?peopleHeading('Pedidos recebidos',String(requestRows.length)):null,requestRows);
   const rows=[...app.net.friends].sort((a,b)=>Number(b.online)-Number(a.online)||a.name.localeCompare(b.name,'pt-BR')).map(f=>el('article',{class:'person','data-cover':String(f.card.cover||0)},portrait(f),
-    bio(f,el('p',{class:'presence-state '+(f.online?'here':'away')},f.online?'Online':'Offline'),about(f)),
+    bio(f,el('p',{class:'presence-state '+(f.online?'here':'away')},f.online?(f.playing?'Jogando '+gameName(f.playing.game_id):'Online'):'Offline'),about(f)),
     el('div',{class:'people-tools'},
     pictogram('send',f.unread?`Conversar (${f.unread})`:'Conversar',()=>openChat(f),f.unread?'primary':'',{'data-key':'chat:'+f.id}),
     pictogram('packs','Modpacks',()=>friendPacks(f),'open-pack',{'data-key':'packs:'+f.id}),
@@ -1335,7 +1469,7 @@ async function renderFriends(){
   app.card=await call('my_card')||app.card;
   if(app.view!=='friends')return;
   const list=el('div',{class:'roster'},
-    el('div',{id:'server'}),el('section',{id:'requests'}),el('section',{id:'friends'}),el('section',{id:'outgoing'}));
+    el('div',{id:'server'}),el('section',{id:'requests'}),el('section',{id:'playing'}),el('section',{id:'friends'}),el('section',{id:'outgoing'}));
   const buttonAdd=pictogram('add','Adicionar amigo',addFriend,'primary invite');
   swap(main,el('div',{class:'space-page social'},
     el('div',{class:'page-title'},el('h1',{},'Amigos'),buttonAdd),
@@ -1604,7 +1738,7 @@ function activate() {
 }
 
 function favoriteFocused(){
-  document.activeElement?.closest('.poster')?.querySelector('.fav')?.click();
+  document.activeElement?.closest('.poster, .gif-tile')?.querySelector('.fav, .gif-heart')?.click();
 }
 function hints(pad) {
   document.body.classList.toggle("using-pad",pad);
@@ -1670,10 +1804,23 @@ function onKey(event) {
 const PAD = { 0: activate,2:favoriteFocused, 1: goBack, 4: () => changeTab(-1), 5: () => changeTab(1), 12: () => move(0, -1), 13: () => move(0, 1), 14: () => move(-1, 0), 15: () => move(1, 0) };
 const held = new Map();
 
-function pollPad(now) {
-  const pad = [...(navigator.getGamepads?.() || [])].find(Boolean);
+// Só lê o controle enquanto há um ligado: olhar a cada quadro, sem controle,
+// gastava processador à toa.
+let padTimer = 0;
+const anyPad = () => [...(navigator.getGamepads?.() || [])].find(Boolean);
+const watchPad = () => (padTimer ||= setInterval(pollPad, 16));
+
+function pollPad() {
+  const now = performance.now();
+  const pad = anyPad();
+  if (!pad) {
+    clearInterval(padTimer);
+    padTimer = 0;
+    held.clear();
+    return;
+  }
   // Com o jogo na frente, os botões não podem mexer no launcher.
-  if (pad && document.hasFocus()) {
+  if (document.hasFocus()) {
     const down = new Set(pad.buttons.flatMap((b, i) => (b.pressed && PAD[i] ? [i] : [])));
     const [x = 0, y = 0] = pad.axes;
     if (x < -0.55) down.add(14);
@@ -1688,11 +1835,10 @@ function pollPad(now) {
       if(station.open())station.hide(true);else PAD[index]();
     }
     for (const index of [...held.keys()]) if (!down.has(index)) held.delete(index);
-  } else if (pad) {
+  } else {
     // Ao voltar o foco, um botão ainda apertado não conta como novo.
     pad.buttons.forEach((b, i) => b.pressed && held.set(i, Infinity));
   }
-  requestAnimationFrame(pollPad);
 }
 
 /* ---------- início ---------- */
@@ -1771,7 +1917,9 @@ async function start() {
   hints(false);
   clock();
   setInterval(clock, 10000);
-  requestAnimationFrame(pollPad);
+  // O navegador só conta do controle depois do primeiro botão apertado.
+  window.addEventListener("gamepadconnected", watchPad);
+  if (anyPad()) watchPad();
   await listen("net-changed", () => refreshNetwork().then(refreshParty).catch(() => {}));
   await listen("party-changed", () => refreshParty());
   await listen("mods-checked", ({ payload }) => tellOwnMods(payload));
@@ -1779,6 +1927,10 @@ async function start() {
     inTray = payload;
     // De volta à frente: a conversa aberta agora foi vista.
     if (!inTray) refreshNetwork().catch(() => {});
+  });
+  // O mesmo para quem só tinha minimizado.
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) refreshNetwork().catch(() => {});
   });
   await listen("progress", ({ payload: [done, total, name] }) => {
     const box = document.getElementById("progress");

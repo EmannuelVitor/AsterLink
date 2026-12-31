@@ -23,10 +23,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 mod chat;
+mod activity;
 mod party;
 
 pub use crate::server::Status;
-pub use modlink_proto::{MAX_FRIENDS, MAX_PARTY};
+pub use modlink_proto::{Activity, MAX_FRIENDS, MAX_PARTY};
 
 /// Maior arquivo que um amigo manda ao outro.
 const MAX_FILE: u64 = 200 * 1024 * 1024;
@@ -123,6 +124,8 @@ pub struct FriendView {
     pub last: Option<crate::chat::Message>,
     /// Quantos modpacks o servidor diz que este amigo compartilha com a gente.
     pub slots: usize,
+    /// O que ele está jogando com mods agora.
+    pub playing: Option<Activity>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -201,6 +204,10 @@ struct Inner {
     cards: Mutex<HashMap<String, CardTry>>,
     serving: AtomicUsize,
     party: Mutex<party::Parties>,
+    /// O que cada amigo disse que está jogando.
+    seen: Mutex<HashMap<String, Activity>>,
+    /// O que já contamos a cada um, e quando.
+    told: Mutex<HashMap<String, (Option<Activity>, Instant)>>,
     /// Um de cada vez mexe nos históricos de conversa.
     chats: Mutex<()>,
     on_change: Box<dyn Fn() + Send + Sync>,
@@ -250,6 +257,8 @@ impl Node {
             cards: Mutex::default(),
             serving: AtomicUsize::new(0),
             party: Mutex::default(),
+            seen: Mutex::default(),
+            told: Mutex::default(),
             chats: Mutex::default(),
             on_change: Box::new(on_change),
         });
@@ -328,6 +337,7 @@ impl Node {
             unread: 0,
             last: None,
             slots: 0,
+            playing: None,
             id,
         })
     }
@@ -362,6 +372,9 @@ impl Node {
                 unread: history.unread,
                 last: history.messages.pop(),
                 slots,
+                playing: online
+                    .then(|| self.inner.seen.lock().unwrap().get(id).cloned())
+                    .flatten(),
             }
         };
         if self.status() == Status::Online {
@@ -412,6 +425,7 @@ impl Node {
                 unread: 0,
                 last: None,
                 slots: 0,
+                playing: None,
                 id: id.clone(),
             })
             .collect()
@@ -539,6 +553,18 @@ impl Node {
             (Some(position), true) => book.shared[position].temporary = false,
             (None, false) => return Ok(()),
         }
+        self.inner.save(&book)
+    }
+
+    /// O perfil mudou de nome: o compartilhamento segue com ele, no mesmo lugar
+    /// do servidor, para quem já acompanha não perder o vínculo.
+    pub fn rename_shared(&self, game_id: &str, name: &str, to: &str) -> Result<()> {
+        let mut book = self.inner.book.lock().unwrap();
+        let mut entries = book.shared.iter_mut();
+        let Some(entry) = entries.find(|s| s.game_id == game_id && s.profile == name) else {
+            return Ok(());
+        };
+        entry.profile = to.into();
         self.inner.save(&book)
     }
 
@@ -1088,6 +1114,26 @@ impl Inner {
             Body::Answer { transfer, .. } | Body::Refuse { transfer, .. } => {
                 self.deliver(&from, transfer, Incoming::Signal(body));
             }
+            Body::Activity { playing } => self.saw(from, playing),
+        }
+    }
+
+    /// Guarda o que um amigo disse que está jogando.
+    fn saw(&self, from: String, playing: Option<Activity>) {
+        let playing = playing.map(|a| Activity {
+            game_id: a.game_id.chars().take(64).collect(),
+            profile: profile_title(&a.profile),
+            mods: a.mods.min(1000),
+        });
+        let changed = {
+            let mut seen = self.seen.lock().unwrap();
+            match playing {
+                Some(new) => seen.insert(from, new.clone()) != Some(new),
+                None => seen.remove(&from).is_some(),
+            }
+        };
+        if changed {
+            (self.on_change)();
         }
     }
 

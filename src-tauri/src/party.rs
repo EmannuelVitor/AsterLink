@@ -46,6 +46,10 @@ pub struct Run {
     joined: bool,
     /// Sala do anfitrião, como a Steam informou por último.
     lobby: Option<u64>,
+    /// Anfitrião: os mods dele ainda estão sendo conferidos.
+    checking: bool,
+    /// Por que a conferência não passou; os convidados seguem esperando.
+    held: Option<&'static str>,
 }
 
 impl Run {
@@ -87,6 +91,10 @@ pub struct Screen {
     room: bool,
     /// Neste jogo o pedido de entrada vai sozinho.
     automatic: bool,
+    /// No anfitrião: os mods dele ainda estão sendo conferidos.
+    checking: bool,
+    /// No anfitrião: por que os amigos não foram chamados.
+    held: Option<&'static str>,
 }
 
 fn text(error: anyhow::Error) -> String {
@@ -141,6 +149,8 @@ pub fn party_screen(state: State<AppState>) -> Screen {
         note: run.note.clone(),
         room: run.lobby.is_some(),
         automatic,
+        checking: run.checking,
+        held: run.held,
     }
 }
 
@@ -265,7 +275,8 @@ fn send_join(state: &AppState, party: &Party, lobby: u64) -> Result<()> {
     Ok(())
 }
 
-/// O anfitrião clicou em Jogar: os convidados podem abrir o jogo.
+/// O anfitrião clicou em Jogar. Com mods a conferir, os convidados esperam
+/// o resultado; sem, podem abrir o jogo.
 pub fn host_is_playing(state: &AppState, game: &str, profile: &str, modded: bool) {
     let Ok(node) = &state.network else {
         return;
@@ -275,6 +286,7 @@ pub fn host_is_playing(state: &AppState, game: &str, profile: &str, modded: bool
     };
     // Com outro perfil, ou sem os mods, a sala não aceitaria os convidados.
     let has_mods = Profile::open(&state.data, game, profile).is_ok_and(|p| !p.mods.is_empty());
+    let checking = state.health.lock().unwrap().pending;
     let mut run = state.party.lock().unwrap();
     run.follow(Some(&party));
     if party.profile != profile || (has_mods && !modded) {
@@ -284,10 +296,49 @@ pub fn host_is_playing(state: &AppState, game: &str, profile: &str, modded: bool
         ));
         return;
     }
+    run.checking = checking;
+    run.held = None;
     run.note = None;
     drop(run);
-    node.set_party_started();
+    node.set_party_started(!checking);
     node.set_party_step(Step::Playing);
+}
+
+/// Fim da conferência dos mods do anfitrião. `why`: por que segurar os
+/// convidados.
+pub fn host_checked(state: &AppState, game: &str, profile: &str, why: Option<&'static str>) {
+    let Ok(node) = &state.network else {
+        return;
+    };
+    let ours = |p: &Party| p.hosting && p.game_id == game && p.profile == profile;
+    let Some(party) = node.party().filter(ours) else {
+        return;
+    };
+    let mut run = state.party.lock().unwrap();
+    run.follow(Some(&party));
+    if !run.checking {
+        return;
+    }
+    run.checking = false;
+    run.held = why;
+    drop(run);
+    if why.is_none() {
+        node.set_party_started(true);
+    }
+    changed(&state.handle);
+}
+
+/// Botão "Chamar assim mesmo" do anfitrião.
+#[tauri::command(async)]
+pub fn party_start_anyway(app: AppHandle, state: State<AppState>) -> Reply<()> {
+    let node = state.network().map_err(text)?;
+    let mut run = state.party.lock().unwrap();
+    run.checking = false;
+    run.held = None;
+    drop(run);
+    node.set_party_started(true);
+    changed(&app);
+    Ok(())
 }
 
 fn prepare_in_background(app: &AppHandle) {

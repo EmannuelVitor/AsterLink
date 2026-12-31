@@ -3,6 +3,7 @@
 use crate::state::AppState;
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -18,9 +19,35 @@ const TRAY: &str = "asterlink";
 /// O clique num aviso só chega enquanto o objeto dele existir.
 static SHOWN: Mutex<Vec<ToastNotification>> = Mutex::new(Vec::new());
 
+/// Se a página deve estar desenhando.
+static PAGE: AtomicBool = AtomicBool::new(true);
+static APPLYING: Mutex<()> = Mutex::new(());
+
+/// Esconder a janela não avisa a página, e ela continua animando para ninguém.
+fn page_visible(app: &AppHandle, visible: bool) {
+    if PAGE.swap(visible, Ordering::SeqCst) == visible {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let Some(window) = app.get_webview_window("main") else {
+            return;
+        };
+        // Vale o pedido mais novo, seja qual for a ordem em que as tarefas rodem.
+        let _one = APPLYING.lock().unwrap();
+        let page: &tauri::Webview = window.as_ref();
+        let _ = if PAGE.load(Ordering::SeqCst) {
+            page.show()
+        } else {
+            page.hide()
+        };
+    });
+}
+
 /// Traz a janela de volta, de onde ela estiver.
 pub fn open_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
+        page_visible(app, true);
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
@@ -69,10 +96,24 @@ pub fn show_tray(app: &AppHandle, visible: bool) {
 
 /// Fechar a janela guarda o app perto do relógio, se a pessoa quiser assim.
 pub fn window_event(window: &Window, event: &WindowEvent) {
+    let app = window.app_handle();
+    if window.label() == "main" {
+        match event {
+            // Minimizada, a janela fica com tamanho zero.
+            WindowEvent::Resized(size) => {
+                let shown = window.is_visible().unwrap_or(true);
+                page_visible(app, shown && size.width > 0 && size.height > 0);
+            }
+            // Ao ir para a bandeja, o Windows ainda manda foco à janela escondida.
+            WindowEvent::Focused(true) if window.is_visible().unwrap_or(true) => {
+                page_visible(app, true);
+            }
+            _ => {}
+        }
+    }
     let WindowEvent::CloseRequested { api, .. } = event else {
         return;
     };
-    let app = window.app_handle();
     let state = app.state::<AppState>();
     let (keep, told) = {
         let settings = state.settings.lock().unwrap();
@@ -83,6 +124,7 @@ pub fn window_event(window: &Window, event: &WindowEvent) {
     }
     api.prevent_close();
     let _ = window.hide();
+    page_visible(app, false);
     let _ = window.emit("tray", true);
     // Na primeira vez, contar para onde a janela foi.
     if !told {

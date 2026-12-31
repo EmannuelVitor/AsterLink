@@ -118,6 +118,18 @@ pub fn next(f: &Facts) -> Action {
     }
 }
 
+/// Por que os convidados ainda não são chamados depois de o anfitrião abrir o
+/// jogo. `None`: os mods carregaram sem erro e a party pode começar.
+pub fn hold_reason(running: bool, loaded: bool, mods: Option<&ModReport>) -> Option<&'static str> {
+    match mods {
+        _ if !running => Some("O jogo fechou antes de a conferência terminar"),
+        Some(mods) if !mods.failed.is_empty() => Some("Há mod que não carregou"),
+        Some(mods) if !mods.errored.is_empty() => Some("Há mod que deu erro"),
+        Some(_) if loaded => None,
+        _ => Some("Não deu para conferir os mods"),
+    }
+}
+
 /// O convidado deve copiar o modpack de novo? `current`: o que ele já tem.
 /// `tried`: a última versão que se tentou, tenha dado certo ou não.
 pub fn needs_copy(current: Option<&str>, remote: &str, tried: Option<&str>) -> bool {
@@ -222,6 +234,21 @@ mod tests {
         let broken = Facts { mods_broken: true, ..facts.clone() };
         assert_eq!(next(&broken), Action::Wait, "com mod quebrado, só pelo botão");
         assert_eq!(next(&facts), Action::Join(7));
+    }
+
+    #[test]
+    fn convidados_so_sao_chamados_com_o_jogo_do_anfitriao_limpo() {
+        let clean = ModReport::default();
+        let failed = ModReport { failed: vec!["A".into()], ..ModReport::default() };
+        let errored = ModReport { errored: vec!["B".into()], ..ModReport::default() };
+        assert_eq!(hold_reason(true, true, Some(&clean)), None);
+        assert_eq!(hold_reason(true, true, Some(&failed)), Some("Há mod que não carregou"));
+        assert_eq!(hold_reason(true, true, Some(&errored)), Some("Há mod que deu erro"));
+        let closed = hold_reason(false, true, Some(&clean));
+        assert_eq!(closed, Some("O jogo fechou antes de a conferência terminar"));
+        let unread = Some("Não deu para conferir os mods");
+        assert_eq!(hold_reason(true, false, Some(&clean)), unread, "o carregador não terminou");
+        assert_eq!(hold_reason(true, false, None), unread);
     }
 
     #[test]

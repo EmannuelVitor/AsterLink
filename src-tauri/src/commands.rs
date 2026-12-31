@@ -6,6 +6,8 @@ use crate::state::AppState;
 use anyhow::{anyhow, bail, Context};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
+use crate::activity::Playing;
+use modlink_core::net::Activity;
 use modlink_core::catalog::{Catalog, Game, Loader};
 use modlink_core::manager::{self, Outcome, Recipe};
 use modlink_core::card::Card;
@@ -268,6 +270,80 @@ pub fn delete_profile(state: State<AppState>, game: String, name: String) -> Rep
     Profile::delete(&state.data, &game, &name).map_err(text)
 }
 
+#[tauri::command(async)]
+pub fn rename_profile(state: State<AppState>, game: String, name: String, to: String) -> Reply<String> {
+    let catalog = state.catalog().map_err(text)?;
+    let info = supported(&catalog, &game).map_err(text)?;
+    // O jogo aberto está usando a pasta.
+    if detect::running(&info.exe_names) {
+        return Err("feche o jogo antes de renomear".into());
+    }
+    let network = state.network.as_ref().ok();
+    let mirrored = state.party.lock().unwrap().mirror_name();
+    let in_party = network.and_then(|n| n.party()).is_some_and(|p| {
+        let used = if p.hosting { Some(p.profile) } else { mirrored };
+        p.game_id == game && used.as_deref() == Some(name.as_str())
+    });
+    if in_party {
+        return Err("este modpack está numa party; saia dela antes de renomear".into());
+    }
+    let renamed = {
+        let _lock = state.writing.lock().unwrap();
+        let renamed = Profile::rename(&state.data, &game, &name, &to).map_err(text)?;
+        if let Some(network) = network {
+            network.rename_shared(&game, &name, &renamed).map_err(text)?;
+        }
+        renamed
+    };
+    // Os amigos passam a ver o nome novo; se falhar, a sincronização repete.
+    publish(&state);
+    Ok(renamed)
+}
+
+/// Um modpack deste PC, para a aba "Seus modpacks".
+#[derive(Serialize)]
+pub struct Modpack {
+    game: String,
+    profile: String,
+    mods: usize,
+    /// Nome e ícone dos primeiros mods, para reconhecer de relance.
+    first: Vec<(String, String)>,
+    /// De quem é o modpack que este acompanha.
+    follows: Option<String>,
+    shared: bool,
+}
+
+#[tauri::command(async)]
+pub fn modpacks(state: State<AppState>) -> Reply<Vec<Modpack>> {
+    let catalog = state.catalog().map_err(text)?;
+    let mut found = Vec::new();
+    let games = std::fs::read_dir(state.data.join("games")).into_iter().flatten().flatten();
+    for game in games.map(|e| e.file_name().to_string_lossy().into_owned()) {
+        if catalog.game(&game).is_none() {
+            continue;
+        }
+        for name in profile::list(&state.data, &game) {
+            let Ok(profile) = Profile::open(&state.data, &game, &name) else {
+                continue;
+            };
+            let follows = Follow::load(&profile).map(|f| f.owner_name);
+            // O "Padrão" vazio é criado sozinho ao abrir o jogo: não é modpack.
+            if profile.mods.is_empty() && follows.is_none() && name == "Padrão" {
+                continue;
+            }
+            found.push(Modpack {
+                game: game.clone(),
+                mods: profile.mods.len(),
+                first: profile.mods.iter().take(8).map(|m| (m.full_name.clone(), m.icon.clone())).collect(),
+                follows,
+                shared: state.network.as_ref().is_ok_and(|n| n.is_shared(&game, &name)),
+                profile: name,
+            });
+        }
+    }
+    Ok(found)
+}
+
 /// Um perfil que segue um amigo só muda pela sincronização.
 fn ensure_editable(profile: &Profile) -> anyhow::Result<()> {
     if let Some(follow) = Follow::load(profile) {
@@ -290,8 +366,10 @@ pub struct InstalledView {
 #[tauri::command(async)]
 pub fn installed(state: State<AppState>, game: String, profile: String) -> Reply<Vec<InstalledView>> {
     let (catalog, profile) = open_profile(&state, &game, &profile).map_err(text)?;
+    // Só perfil com mod da loja precisa da lista, para saber o que tem novo.
     let index = supported(&catalog, &game)
         .ok()
+        .filter(|_| profile.mods.iter().any(|m| !m.local))
         .and_then(|g| state.index(g, false).ok());
     Ok(profile
         .mods
@@ -445,6 +523,8 @@ pub fn launch_game(
         .get(game)
         .ok_or_else(|| anyhow!("não achei o jogo; escolha a pasta dele"))?;
     let steam = detect::steam_root().context("não achei a Steam")?;
+    // O jogo vai precisar da memória.
+    state.release_indexes(std::time::Duration::ZERO);
     // Antes de o jogo abrir: é o que os amigos recebem enquanto ele roda.
     if !detect::running(&info.exe_names) {
         let _lock = state.writing.lock().unwrap();
@@ -459,6 +539,16 @@ pub fn launch_game(
     args.extend(extra);
     let since = SystemTime::now();
     launch::start(&steam, &app.appid, &args)?;
+    // Só jogo com mod aparece na atividade dos amigos.
+    let mods = profile.mods.iter().filter(|m| m.enabled).count();
+    *state.playing.lock().unwrap() = (modded && mods > 0).then(|| {
+        let activity = Activity {
+            game_id: game.into(),
+            profile: profile.name.clone(),
+            mods,
+        };
+        Playing::new(activity, info.exe_names.clone())
+    });
     // Só o BepInEx tem um registro que sabemos ler.
     if modded && info.loader == Loader::BepInEx {
         health::watch(

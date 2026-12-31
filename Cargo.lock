@@ -128,7 +128,7 @@ dependencies = [
 
 [[package]]
 name = "asterlink"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -146,7 +146,7 @@ dependencies = [
 
 [[package]]
 name = "asterlink-instalador"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "rfd",
@@ -2480,7 +2480,7 @@ dependencies = [
 
 [[package]]
 name = "modlink-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2501,13 +2501,14 @@ dependencies = [
  "tempfile",
  "tungstenite",
  "ureq",
+ "windows",
  "winreg 0.55.0",
  "zip",
 ]
 
 [[package]]
 name = "modlink-hub"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "modlink-proto",
  "rustls",
@@ -2518,7 +2519,7 @@ dependencies = [
 
 [[package]]
 name = "modlink-proto"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305 0.10.1",

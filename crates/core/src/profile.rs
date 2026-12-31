@@ -93,6 +93,19 @@ impl Profile {
         Ok(Profile { name, dir, mods })
     }
 
+    /// Muda o nome (e a pasta). Devolve o nome que ficou.
+    pub fn rename(data: &Path, game_id: &str, name: &str, to: &str) -> Result<String> {
+        let profile = Profile::open(data, game_id, name)?;
+        let to = clean_profile_name(to).ok_or_else(|| anyhow!("nome de perfil inválido"))?;
+        let dir = profiles_dir(data, game_id).join(&to);
+        // No Windows, mudar só as maiúsculas cai na própria pasta.
+        if dir.exists() && to.to_lowercase() != name.to_lowercase() {
+            bail!("já existe um perfil chamado {to}");
+        }
+        fs::rename(&profile.dir, dir).context("não deu para renomear; feche o que estiver usando a pasta")?;
+        Ok(to)
+    }
+
     pub fn delete(data: &Path, game_id: &str, name: &str) -> Result<()> {
         let profile = Profile::open(data, game_id, name)?;
         fs::remove_dir_all(profile.dir)?;
@@ -184,6 +197,22 @@ mod tests {
 
         let again = Profile::duplicate(tmp.path(), "REPO", "Turma (de Ana)", "Turma").unwrap();
         assert_eq!(again.name, "Turma (2)");
+    }
+
+    #[test]
+    fn renomear_leva_a_pasta_e_nao_sobrescreve() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path();
+        Profile::create(data, "REPO", "Turma").unwrap();
+        Profile::create(data, "REPO", "Solo").unwrap();
+        assert_eq!(Profile::rename(data, "REPO", "Turma", "  Sexta  ").unwrap(), "Sexta");
+        assert_eq!(list(data, "REPO"), ["Sexta", "Solo"]);
+        assert!(Profile::rename(data, "REPO", "Sexta", "solo").is_err(), "já existe");
+        assert!(Profile::rename(data, "REPO", "Sexta", "///").is_err(), "nome vazio");
+        assert!(Profile::rename(data, "REPO", "Sumido", "Outro").is_err());
+        // Só as maiúsculas mudam: é a mesma pasta.
+        assert_eq!(Profile::rename(data, "REPO", "Sexta", "SEXTA").unwrap(), "SEXTA");
+        assert_eq!(list(data, "REPO"), ["SEXTA", "Solo"]);
     }
 
     #[test]

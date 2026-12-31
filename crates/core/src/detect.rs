@@ -143,21 +143,40 @@ pub fn match_games(catalog: &Catalog, apps: &[SteamApp]) -> HashMap<String, Stea
 }
 
 /// Há um processo com um destes nomes? Na dúvida, responde que não.
+#[cfg(windows)]
 pub fn running(exe_names: &[String]) -> bool {
-    let mut command = std::process::Command::new("tasklist");
-    command.args(["/FO", "CSV", "/NH"]);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000); // sem janela
-    }
-    let Ok(output) = command.output() else {
-        return false;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
     };
-    let list = String::from_utf8_lossy(&output.stdout).to_lowercase();
-    exe_names
-        .iter()
-        .any(|exe| list.contains(&format!("\"{}\"", exe.to_lowercase())))
+    let wanted: Vec<String> = exe_names.iter().map(|e| e.to_lowercase()).collect();
+    // SAFETY: a fotografia é fechada antes de sair, e a entrada leva o tamanho
+    // que o Windows exige.
+    unsafe {
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return false;
+        };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut found = false;
+        let mut next = Process32FirstW(snapshot, &mut entry);
+        while next.is_ok() && !found {
+            let name = &entry.szExeFile;
+            let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+            found = wanted.contains(&String::from_utf16_lossy(&name[..len]).to_lowercase());
+            next = Process32NextW(snapshot, &mut entry);
+        }
+        let _ = CloseHandle(snapshot);
+        found
+    }
+}
+
+#[cfg(not(windows))]
+pub fn running(_exe_names: &[String]) -> bool {
+    false
 }
 
 #[cfg(test)]
@@ -172,6 +191,18 @@ mod tests {
             format!("\"AppState\"\n{{\n\t\"appid\"\t\t\"{appid}\"\n\t\"installdir\"\t\t\"{dir}\"\n}}\n"),
         )
         .unwrap();
+    }
+
+    // Perguntado a cada poucos segundos com o jogo aberto: não pode abrir outro programa.
+    #[cfg(windows)]
+    #[test]
+    fn looking_for_a_process_is_cheap() {
+        let started = std::time::Instant::now();
+        for _ in 0..10 {
+            assert!(running(&["EXPLORER.EXE".into()]));
+        }
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_millis(1500), "{took:?}");
     }
 
     #[cfg(windows)]
