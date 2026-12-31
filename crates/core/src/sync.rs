@@ -45,6 +45,9 @@ pub struct Follow {
     /// Mudanças que fiz aqui e o dono ainda não respondeu.
     #[serde(default)]
     pub pending: Vec<Change>,
+    /// Como convidado, posso mandar `.zip` ao dono.
+    #[serde(default)]
+    pub files: bool,
 }
 
 impl Follow {
@@ -64,7 +67,10 @@ impl Follow {
     }
 
     pub fn save(&self, profile: &Profile) -> Result<()> {
-        fs::write(profile.dir.join(FILE), serde_json::to_vec_pretty(self)?)?;
+        // Trocado de uma vez: quem atende um pedido lê isto em outra linha.
+        let fresh = profile.dir.join(format!("{FILE}.tmp"));
+        fs::write(&fresh, serde_json::to_vec_pretty(self)?)?;
+        fs::rename(fresh, profile.dir.join(FILE))?;
         Ok(())
     }
 

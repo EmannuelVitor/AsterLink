@@ -146,6 +146,9 @@ pub struct Wrap {
     /// Pedidos dele que já foram atendidos.
     #[serde(default)]
     pub applied: Vec<String>,
+    /// O dono aceita `.zip` dele: mods de fora da Thunderstore.
+    #[serde(default)]
+    pub files: bool,
 }
 
 /// O que um amigo pede ao outro.
@@ -154,6 +157,12 @@ pub struct Wrap {
 pub enum Want {
     /// Um mod que só o dono tem, de um modpack compartilhado.
     File { slot: String, full_name: String },
+    /// O `.zip` de um pedido do modpack comunitário: o dono pede ao convidado.
+    Offered {
+        game_id: String,
+        slot: String,
+        full_name: String,
+    },
     /// O perfil do amigo. `have` é o resumo do que já está guardado aqui.
     Card { have: String },
     /// Dados à toa, para medir a ligação.

@@ -4,27 +4,16 @@
 
 // Trocar a cada versão: um teste em src-tauri/src/main.rs confere o número.
 const NEWS = {
-  version: "1.2.0",
+  version: "1.3.0",
   groups: [
-    ["Modpacks", [
-      "Modpack comunitário: amigos convidados põem, tiram e trocam a versão dos mods. Convide na aba Perfil do jogo.",
-      "Criar, duplicar e apagar em Seus modpacks, com um menu por jogo.",
-      "Exportar código, para quem usa o r2modman.",
+    ["Modpack comunitário", [
+      "Convidados podem pôr mods de um .zip, se o dono marcar \"Aceitar .zip dos convidados\" no convite. Vem desligado.",
+      "Em Seus modpacks há o filtro Comunitários, e os convites aparecem ali com o botão Seguir.",
+      "Para convidar, use também o botão Mais em Seus modpacks.",
     ]],
-    ["Mods", [
-      "Busca em Meus mods e filtro por categoria em Buscar mods.",
-      "O botão Versão instala uma versão anterior, que fica presa nela.",
-      "Editor das configurações dos mods.",
-    ]],
-    ["Amigos e chat", [
-      "Sugira um mod a um amigo pelo avião de papel. Ele chega no chat com o botão de instalar.",
-      "Os mods sugeridos também aparecem no alto de Buscar mods.",
-      "O chat recolhido fica na barra de baixo, sem flutuar.",
-    ]],
-    ["Party e correções", [
-      "Só um mod que não carregou segura os convidados. Erro no registro apenas avisa.",
-      "O aviso \"Seus mods\" sai quando os mods mudam ou o jogo abre de novo.",
-      "O convidado não fica mais esperando depois que o anfitrião clica em Jogar.",
+    ["Telas", [
+      "Seus modpacks, Meus mods e Perfil se atualizam sozinhos quando chega um convite ou uma mudança.",
+      "O dono e os convidados precisam desta versão para o .zip funcionar.",
     ]],
   ],
 };

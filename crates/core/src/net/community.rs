@@ -4,7 +4,9 @@
 use super::*;
 use crate::chat::Content;
 use crate::community::{self as rules, Change, Circle, Incoming};
+use crate::link::sha256;
 use crate::pack::PackMod;
+use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Pedidos que chegaram e ainda não foram atendidos.
@@ -40,6 +42,37 @@ impl Node {
             .unwrap_or_default()
     }
 
+    /// Liga ou desliga o `.zip` dos convidados. Desligado, o que esperava na
+    /// fila sai.
+    pub fn set_accept_files(&self, game_id: &str, profile: &str, accept: bool) -> Result<()> {
+        let opened = Profile::open(&self.inner.data, game_id, profile)?;
+        if Follow::load(&opened).is_some() {
+            bail!("este perfil é de um amigo; faça uma cópia para chamar gente");
+        }
+        let mut circle = Circle::load(&opened);
+        circle.files = accept;
+        circle.save(&opened)?;
+        if !accept {
+            let shared = self.inner.book.lock().unwrap().shared.clone();
+            if let Some(entry) = shared
+                .iter()
+                .find(|s| s.game_id == game_id && s.profile == profile)
+            {
+                self.inner
+                    .edit_inbox(|asked| {
+                        if asked.change.slot == entry.slot {
+                            asked.change.drop_files(|_| true);
+                        }
+                    })?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn accept_files(&self, game_id: &str, profile: &str) -> bool {
+        Profile::open(&self.inner.data, game_id, profile).is_ok_and(|p| Circle::load(&p).files)
+    }
+
     /// Vê no envelope do dono se fui convidado e o que ele já atendeu, e manda
     /// de novo o que ficou sem resposta. Não baixa o modpack. `Some` quando o
     /// convite chegou (`true`) ou foi retirado (`false`).
@@ -66,6 +99,18 @@ impl Node {
                 follow.pending.clear();
                 follow.revision.clear();
             }
+            changed = true;
+        }
+        if follow.files != wrap.files {
+            follow.files = wrap.files;
+            changed = true;
+        }
+        let has_file = |c: &Change| c.add.iter().any(|m| m.local);
+        if !follow.files && follow.pending.iter().any(has_file) {
+            // O dono deixou de aceitar: os arquivos que esperavam saem.
+            follow.pending.iter_mut().for_each(|c| c.drop_files(|_| true));
+            follow.pending.retain(|c| !c.is_empty());
+            follow.revision.clear();
             changed = true;
         }
         let waiting_for = follow.pending.len();
@@ -99,14 +144,40 @@ impl Node {
         if add.is_empty() && remove.is_empty() {
             return Ok(());
         }
+        let mut add = add;
+        for wanted in add.iter_mut().filter(|m| m.local) {
+            if !follow.files {
+                bail!("{} não aceita .zip neste modpack", follow.owner_name);
+            }
+            let zip = manager::local_zip(&profile, &wanted.full_name)?;
+            if zip.len() as u64 > MAX_FILE {
+                bail!("o arquivo passa de 200 MB");
+            }
+            wanted.hash = sha256(&zip);
+        }
+        // Um arquivo trocado ou tirado não existe mais aqui: o pedido antigo
+        // dele não pode ficar esperando.
+        let replaced: Vec<&str> = add
+            .iter()
+            .map(|m| m.full_name.as_str())
+            .chain(remove.iter().map(String::as_str))
+            .collect();
+        for change in follow.pending.iter_mut() {
+            change.drop_files(|name| replaced.contains(&name));
+        }
+        follow.pending.retain(|c| !c.is_empty());
         for change in rules::split(&follow.slot, add, remove) {
             if !change.valid() {
                 bail!("essa mudança não pode ir para o modpack");
             }
             follow.pending.push(change);
         }
-        self.send_changes(&mut follow);
-        follow.save(&profile)
+        // Guardado antes de sair: o dono pede o arquivo assim que o recebe.
+        follow.save(&profile)?;
+        if self.send_changes(&mut follow) {
+            follow.save(&profile)?;
+        }
+        Ok(())
     }
 
     /// Manda o que ainda não saiu, ou saiu há tempo demais sem resposta. O que
@@ -159,12 +230,45 @@ impl Node {
                 if !self.members(&entry.game_id, &entry.profile).contains(&asked.from) {
                     return None;
                 }
+                if !self.accept_files(&entry.game_id, &entry.profile) {
+                    asked.change.drop_files(|_| true);
+                    if asked.change.is_empty() {
+                        return None;
+                    }
+                }
                 asked.name = friend.name.clone();
                 asked.game_id = entry.game_id.clone();
                 asked.profile = entry.profile.clone();
                 Some(asked)
             })
             .collect()
+    }
+
+    /// Os `.zip` de um pedido, buscados no PC de quem pediu. `None`: ainda não
+    /// deu (a pessoa precisa estar com o app aberto).
+    pub fn change_files(&self, asked: &Incoming) -> Option<BTreeMap<String, Vec<u8>>> {
+        let mut files = BTreeMap::new();
+        for wanted in asked.change.add.iter().filter(|m| m.local) {
+            let want = Want::Offered {
+                game_id: asked.game_id.clone(),
+                slot: asked.change.slot.clone(),
+                full_name: wanted.full_name.clone(),
+            };
+            match self.fetch(&asked.from, want) {
+                Ok(zip) => files.insert(wanted.full_name.clone(), zip),
+                Err(error) => {
+                    if error.to_string() == rules::GONE {
+                        let _ = self.inner.edit_inbox(|c| {
+                            if c.change.id == asked.change.id {
+                                c.change.drop_files(|name| name == wanted.full_name);
+                            }
+                        });
+                    }
+                    return None;
+                }
+            };
+        }
+        Some(files)
     }
 
     /// O pedido foi atendido: sai da fila e quem pediu é avisado na próxima
@@ -201,6 +305,15 @@ impl Inner {
         self.read_inbox()
     }
 
+    /// Mexe na fila e tira o que ficou vazio.
+    fn edit_inbox(&self, edit: impl Fn(&mut Incoming)) -> Result<()> {
+        let _one = self.chats.lock().unwrap();
+        let mut inbox = self.read_inbox();
+        inbox.iter_mut().for_each(edit);
+        inbox.retain(|c| !c.change.is_empty());
+        self.write_inbox(&inbox)
+    }
+
     /// Guarda um pedido que chegou. Repetido (mandado de novo) não entra duas
     /// vezes.
     pub(super) fn keep_change(&self, from: &str, change: Change) -> Result<()> {
@@ -209,6 +322,16 @@ impl Inner {
         if inbox.iter().any(|c| c.change.id == change.id) || inbox.len() >= MAX_INBOX {
             return Ok(());
         }
+        // Quem trocou ou tirou um arquivo não tem mais o antigo para mandar.
+        for older in inbox.iter_mut() {
+            if older.from == from && older.change.slot == change.slot {
+                older.change.drop_files(|name| {
+                    change.add.iter().any(|m| m.full_name == name)
+                        || change.remove.iter().any(|n| n == name)
+                });
+            }
+        }
+        inbox.retain(|c| !c.change.is_empty());
         inbox.push(Incoming {
             from: from.to_string(),
             name: String::new(),

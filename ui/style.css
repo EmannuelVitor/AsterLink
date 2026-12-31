@@ -1091,6 +1091,8 @@ input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 1.2re
 .pack-game .count { flex: none; min-width: 1.7rem; padding: 0 .4rem; text-align: center; font-size: .78rem; border-radius: 1rem; background: #ffffff14; }
 @media (max-width: 1150px) { .packs-layout { grid-template-columns: minmax(0, 1fr); } .pack-games { position: static; flex-direction: row; flex-wrap: wrap; } .pack-game { width: auto; } }
 .packs { display: flex; flex-direction: column; gap: .8rem; }
+.chip.community-chip { color: var(--warn); border-color: #fdcfad66; }
+.pack.invite { border-style: dashed; border-color: #fdcfad66; }
 .choices { display: flex; flex-direction: column; gap: .5rem; }
 .choices .btn { width: 100%; }
 .choices.versions { max-height: min(22rem, 50vh); overflow-y: auto; }

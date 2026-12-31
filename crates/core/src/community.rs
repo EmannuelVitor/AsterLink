@@ -14,7 +14,7 @@ use crate::store::{Index, Want};
 use anyhow::Result;
 use modlink_proto::{hex_encode, random_bytes};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
 /// Fica no perfil do dono; não vai junto em cópias.
@@ -25,6 +25,9 @@ const MAX_CHANGE: usize = 60;
 const KEEP_APPLIED: usize = 20;
 /// Sem resposta, o pedido é mandado de novo: o servidor só guarda por 3 dias.
 pub(crate) const RESEND_MS: u64 = 12 * 60 * 60 * 1000;
+/// Resposta de quem não tem mais o arquivo pedido para o modpack: não adianta
+/// pedir de novo.
+pub(crate) const GONE: &str = "esse arquivo não está mais no pedido";
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -39,8 +42,8 @@ pub struct Change {
 }
 
 impl Change {
-    /// O que se aceita de outro PC: só mods da Thunderstore, com nome e versão
-    /// que não viram caminho de arquivo.
+    /// O que se aceita de outro PC: nomes e versões que não viram caminho de
+    /// arquivo, e o resumo do `.zip` quando o mod não vem da Thunderstore.
     pub fn valid(&self) -> bool {
         let hex = |text: &str| text.len() == 32 && text.chars().all(|c| c.is_ascii_hexdigit());
         let version = |v: &str| {
@@ -51,9 +54,26 @@ impl Change {
             && hex(&self.slot)
             && (1..=MAX_CHANGE).contains(&size)
             && self.add.iter().all(|m| {
-                !m.local && is_package_name(&m.full_name) && version(&m.version)
+                let checked = m.hash.len() == 64 && m.hash.chars().all(|c| c.is_ascii_hexdigit());
+                // A versão de um zip local é o que o autor escreveu, e não
+                // vira nome de arquivo.
+                let plain = if m.local {
+                    checked && !m.version.is_empty() && m.version.len() <= 32
+                } else {
+                    version(&m.version)
+                };
+                plain && is_package_name(&m.full_name)
             })
             && self.remove.iter().all(|name| is_package_name(name))
+    }
+
+    /// Tira os `.zip` escolhidos. O que vem da Thunderstore fica.
+    pub(crate) fn drop_files(&mut self, which: impl Fn(&str) -> bool) {
+        self.add.retain(|m| !(m.local && which(&m.full_name)));
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.add.is_empty() && self.remove.is_empty()
     }
 
     pub(crate) fn due(&self, now_ms: u64) -> bool {
@@ -80,6 +100,8 @@ pub struct Incoming {
 #[serde(default)]
 pub(crate) struct Circle {
     pub members: BTreeSet<String>,
+    /// Aceito `.zip` dos convidados.
+    pub files: bool,
     /// `(de quem, id do pedido)`, do mais antigo ao mais novo.
     pub applied: Vec<(String, String)>,
 }
@@ -159,6 +181,20 @@ pub(crate) fn overlay(pack: &mut Pack, pending: &[Change]) {
     }
 }
 
+/// Um mod do perfil como vai num pedido. O resumo do `.zip` entra no envio.
+pub fn wanted(m: &InstalledMod) -> PackMod {
+    PackMod {
+        full_name: m.full_name.clone(),
+        version: m.version.clone(),
+        enabled: true,
+        local: m.local,
+        description: m.description.clone(),
+        icon: m.icon.clone(),
+        dependencies: m.dependencies.clone(),
+        hash: String::new(),
+    }
+}
+
 /// O que entrou ou mudou de versão entre duas listas, para montar o pedido.
 pub fn added(before: &[InstalledMod], after: &[InstalledMod]) -> Vec<PackMod> {
     after
@@ -169,16 +205,7 @@ pub fn added(before: &[InstalledMod], after: &[InstalledMod]) -> Vec<PackMod> {
                 .iter()
                 .any(|old| old.full_name == now.full_name && old.version == now.version)
         })
-        .map(|m| PackMod {
-            full_name: m.full_name.clone(),
-            version: m.version.clone(),
-            enabled: true,
-            local: false,
-            description: m.description.clone(),
-            icon: m.icon.clone(),
-            dependencies: m.dependencies.clone(),
-            hash: String::new(),
-        })
+        .map(wanted)
         .collect()
 }
 
@@ -191,13 +218,15 @@ pub struct Applied {
     pub missing: Vec<String>,
 }
 
-/// Aplica no perfil do dono. Descrição, ícone e arquivos vêm da Thunderstore,
-/// nunca do que o convidado mandou.
+/// Aplica no perfil do dono. Dos mods da Thunderstore, descrição, ícone e
+/// arquivos vêm da Thunderstore, nunca do que o convidado mandou. `files` são
+/// os `.zip` buscados no PC dele.
 pub fn apply(
     env: &InstallEnv,
     index: &Index,
     profile: &mut Profile,
     change: &Change,
+    files: &BTreeMap<String, Vec<u8>>,
 ) -> Result<Applied> {
     let mut applied = Applied::default();
     for name in &change.remove {
@@ -206,24 +235,38 @@ pub fn apply(
             applied.removed.push(name.clone());
         }
     }
-    if change.add.is_empty() {
-        return Ok(applied);
-    }
     let wants: Vec<Want> = change
         .add
         .iter()
+        .filter(|m| !m.local)
         .map(|m| Want {
             full_name: m.full_name.clone(),
             version: Some(m.version.clone()),
         })
         .collect();
-    let before = profile.mods.clone();
-    let outcome = manager::install(env, index, profile, &wants, &|_, _, _| {})?;
-    applied.added = added(&before, &profile.mods)
-        .into_iter()
-        .map(|m| m.full_name)
-        .collect();
-    applied.missing = outcome.missing;
+    if !wants.is_empty() {
+        let before = profile.mods.clone();
+        let outcome = manager::install(env, index, profile, &wants, &|_, _, _| {})?;
+        applied.added = added(&before, &profile.mods)
+            .into_iter()
+            .map(|m| m.full_name)
+            .collect();
+        applied.missing = outcome.missing;
+    }
+    for asked in change.add.iter().filter(|m| m.local) {
+        // O arquivo tem que ser o do pedido, com o nome que ele diz ter.
+        let zip = files.get(&asked.full_name).filter(|zip| {
+            sha256(zip) == asked.hash
+                && env.catalog.loader_root(&asked.full_name).is_none()
+                && manager::local_name(zip).is_ok_and(|name| name == asked.full_name)
+        });
+        match zip {
+            Some(zip) => {
+                applied.added.push(manager::install_local(env, profile, zip)?);
+            }
+            None => applied.missing.push(asked.full_name.clone()),
+        }
+    }
     Ok(applied)
 }
 
@@ -254,7 +297,7 @@ mod tests {
     }
 
     #[test]
-    fn pedido_de_fora_so_leva_mod_da_thunderstore() {
+    fn pedido_de_fora_nao_vira_caminho_nem_arquivo_sem_resumo() {
         assert!(change().valid());
         let mut empty = change();
         empty.add.clear();
@@ -264,7 +307,11 @@ mod tests {
         assert!(!path.valid(), "nome com caminho");
         let mut local = change();
         local.add[0].local = true;
-        assert!(!local.valid(), "arquivo do PC do convidado");
+        assert!(!local.valid(), "arquivo sem resumo não dá para conferir");
+        local.add[0].hash = "c".repeat(64);
+        assert!(local.valid(), "arquivo do PC do convidado, com resumo");
+        local.add[0].full_name = "..\\A-Um".into();
+        assert!(!local.valid(), "nome com caminho");
         let mut version = change();
         version.add[0].version = "1.0/../x".into();
         assert!(!version.valid(), "versão estranha");

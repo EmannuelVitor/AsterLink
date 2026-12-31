@@ -658,6 +658,7 @@ impl Node {
                     profile: entry.profile.clone(),
                     mods: pack.mods.len(),
                     community: invited,
+                    files: invited && circle.files,
                     applied: if invited {
                         circle.applied_for(friend)
                     } else {
@@ -877,13 +878,18 @@ impl Node {
             slot: slot.into(),
             full_name: full_name.into(),
         };
-        let failed = self.inner.no_path.lock().unwrap().get(owner).copied();
+        Ok(self.fetch(owner, want).ok())
+    }
+
+    /// Um arquivo de um amigo: direto e, sem caminho, pelo servidor.
+    fn fetch(&self, friend: &str, want: Want) -> Result<Vec<u8>> {
+        let failed = self.inner.no_path.lock().unwrap().get(friend).copied();
         if self.inner.direct && failed.is_none_or(|at| at.elapsed() > NO_PATH_FOR) {
-            if let Ok((data, _)) = self.get_direct(owner, want.clone(), MAX_FILE) {
-                return Ok(Some(data));
+            if let Ok((data, _)) = self.get_direct(friend, want.clone(), MAX_FILE) {
+                return Ok(data);
             }
         }
-        Ok(self.get_relay(owner, want, MAX_FILE).ok().map(|(data, _)| data))
+        Ok(self.get_relay(friend, want, MAX_FILE)?.0)
     }
 
     /// Mede a ligação com um amigo, mandando `size` bytes dele para cá (no
@@ -1261,7 +1267,7 @@ impl Inner {
     /// Manda pelo servidor, parando se o amigo sair, deixar de ser amigo ou
     /// parar de confirmar.
     fn relay(&self, friend: &str, transfer: u32, want: &Want) -> Result<()> {
-        let data = match self.wanted(want, true) {
+        let data = match self.wanted(friend, want, true) {
             Ok(data) => data,
             Err(error) => {
                 self.refuse(friend, transfer, &error.to_string());
@@ -1316,7 +1322,7 @@ impl Inner {
         peers: &[std::net::SocketAddr],
         want: &Want,
     ) -> Result<()> {
-        let data = match self.wanted(want, false) {
+        let data = match self.wanted(friend, want, false) {
             Ok(data) => data,
             Err(error) => {
                 self.refuse(friend, transfer, &error.to_string());
@@ -1336,10 +1342,16 @@ impl Inner {
         endpoint.serve(token, &self.identity, friend, &data)
     }
 
-    /// Os dados pedidos. Só sai arquivo de modpack que está compartilhado; pelo
-    /// servidor, só o que não está na Thunderstore.
-    fn wanted(&self, want: &Want, relay: bool) -> Result<Vec<u8>> {
+    /// Os dados pedidos. Só sai arquivo de modpack que está compartilhado, ou,
+    /// para o dono dele, o de um pedido meu; pelo servidor, só o que não está na
+    /// Thunderstore.
+    fn wanted(&self, friend: &str, want: &Want, relay: bool) -> Result<Vec<u8>> {
         match want {
+            Want::Offered {
+                game_id,
+                slot,
+                full_name,
+            } => self.offered(friend, game_id, slot, full_name),
             Want::Card { have } => {
                 if relay {
                     bail!("o perfil só vai direto de um PC ao outro");
@@ -1385,6 +1397,28 @@ impl Inner {
                 }
             }
         }
+    }
+
+    /// O `.zip` que pedi para pôr no modpack de `owner`: só sai para essa
+    /// pessoa, e só enquanto o pedido espera.
+    fn offered(&self, owner: &str, game_id: &str, slot: &str, full_name: &str) -> Result<Vec<u8>> {
+        let asked = |c: &crate::community::Change| {
+            c.add.iter().any(|m| m.local && m.full_name == full_name)
+        };
+        if safe_id(game_id) {
+            for name in crate::profile::list(&self.data, game_id) {
+                let Ok(profile) = Profile::open(&self.data, game_id, &name) else {
+                    continue;
+                };
+                let mine = Follow::load(&profile).is_some_and(|f| {
+                    f.owner == owner && f.slot == slot && f.pending.iter().any(asked)
+                });
+                if mine {
+                    return manager::local_zip(&profile, full_name);
+                }
+            }
+        }
+        bail!("{}", crate::community::GONE)
     }
 
     /// Conta aos amigos o nome novo, uma vez por mudança.
@@ -1554,8 +1588,8 @@ mod tests {
         };
         let node = Node::start(config, || {}).unwrap();
         let want = Want::Card { have: String::new() };
-        assert!(node.inner.wanted(&want, true).is_err());
-        let sent = node.inner.wanted(&want, false).unwrap();
+        assert!(node.inner.wanted("x", &want, true).is_err());
+        let sent = node.inner.wanted("x", &want, false).unwrap();
         let expected = Card {
             app: env!("CARGO_PKG_VERSION").into(),
             ..Card::default()
@@ -1563,7 +1597,7 @@ mod tests {
         assert_eq!(serde_json::from_slice::<Card>(&sent).unwrap(), expected);
         let same = Want::Card { have: sha256(&sent) };
         assert!(
-            node.inner.wanted(&same, false).unwrap().is_empty(),
+            node.inner.wanted("x", &same, false).unwrap().is_empty(),
             "quem já tem não recebe de novo"
         );
     }

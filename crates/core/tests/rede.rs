@@ -1557,10 +1557,33 @@ impl Pc {
         wait_until("o pedido chegar", || !self.node.changes().is_empty());
         for asked in self.node.changes() {
             let mut profile = self.open(&asked.profile);
-            community::apply(&self.env(), &index(), &mut profile, &asked.change).unwrap();
+            let files = self.node.change_files(&asked).expect("os arquivos do pedido");
+            community::apply(&self.env(), &index(), &mut profile, &asked.change, &files).unwrap();
             self.node.finish_change(&asked.change.id).unwrap();
         }
         assert_eq!(self.node.publish_changed(&|_| false), []);
+    }
+
+    /// Como a tela faz com um `.zip`: instala aqui e avisa o dono.
+    fn member_zip(&self, profile: &str, body: &str) -> anyhow::Result<()> {
+        let zip = zip_of(&[
+            ("manifest.json", r#"{"name":"Caseiro","version_number":"1.0.0"}"#),
+            ("mod.dll", body),
+        ]);
+        manager::install_local(&self.env(), &mut self.open(profile), &zip)?;
+        let installed = self.open(profile).find("Local-Caseiro").unwrap().clone();
+        let add = vec![community::wanted(&installed)];
+        self.node.change("REPO", profile, add, Vec::new())
+    }
+
+    /// O dono passa a aceitar `.zip`, ou deixa de aceitar, e o convidado fica sabendo.
+    fn accept_files(&self, member: &Pc, profile: &str, accept: bool) {
+        self.node.set_accept_files("REPO", "Turma", accept).unwrap();
+        assert_eq!(self.node.publish_changed(&|_| false), []);
+        wait_until("o convidado saber dos arquivos", || {
+            member.sync(profile).unwrap();
+            member.following(profile).files == accept
+        });
     }
 
     /// Sincroniza até o dono confirmar tudo que foi pedido.
@@ -1570,6 +1593,100 @@ impl Pc {
             self.following(profile).pending.is_empty()
         });
     }
+}
+
+#[test]
+fn comunitario_o_zip_do_convidado_chega_ao_dono() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo, name) = community_pair(&server, tmp.path());
+    assert!(!amigo.following(&name).files);
+    assert!(amigo.member_zip(&name, "feito em casa").is_err(), "o dono ainda não aceita");
+
+    dono.accept_files(&amigo, &name, true);
+    amigo.member_zip(&name, "feito em casa").unwrap();
+    wait_until("o pedido chegar", || !dono.node.changes().is_empty());
+    let asked = dono.node.changes().remove(0);
+    dono.serve();
+    assert_eq!(dono.dll("Turma", "Local-Caseiro").as_deref(), Some("feito em casa"));
+    amigo.confirmed(&name);
+    assert_eq!(amigo.dll(&name, "Local-Caseiro").as_deref(), Some("feito em casa"));
+    assert!(dono.node.change_files(&asked).is_none(), "atendido: o arquivo não sai mais");
+}
+
+#[test]
+fn comunitario_zip_trocado_por_um_mais_novo_nao_trava_o_pedido() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo, name) = community_pair(&server, tmp.path());
+    dono.accept_files(&amigo, &name, true);
+
+    amigo.member_zip(&name, "primeira").unwrap();
+    amigo.member_zip(&name, "segunda").unwrap();
+    assert_eq!(amigo.following(&name).pending.len(), 1);
+    wait_until("o mais novo chegar", || {
+        let asked = dono.node.changes();
+        asked.len() == 1 && asked[0].change.id == amigo.following(&name).pending[0].id
+    });
+    dono.serve();
+    assert_eq!(dono.dll("Turma", "Local-Caseiro").as_deref(), Some("segunda"));
+}
+
+#[test]
+fn comunitario_zip_tirado_antes_do_dono_ver_nao_fica_esperando() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo, name) = community_pair(&server, tmp.path());
+    dono.accept_files(&amigo, &name, true);
+
+    amigo.member_zip(&name, "feito em casa").unwrap();
+    amigo.member_remove(&name, "Local-Caseiro");
+    wait_until("só a retirada ficar", || {
+        let asked = dono.node.changes();
+        asked.len() == 1 && asked[0].change.add.is_empty()
+    });
+    dono.serve();
+    amigo.confirmed(&name);
+    assert_eq!(dono.dll("Turma", "Local-Caseiro"), None);
+}
+
+#[test]
+fn comunitario_sem_aceitar_zip_o_que_esperava_volta_atras() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo, name) = community_pair(&server, tmp.path());
+    dono.accept_files(&amigo, &name, true);
+    amigo.member_zip(&name, "feito em casa").unwrap();
+    wait_until("o pedido chegar", || !dono.node.changes().is_empty());
+
+    dono.accept_files(&amigo, &name, false);
+
+    assert!(amigo.following(&name).pending.is_empty());
+    assert_eq!(amigo.dll(&name, "Local-Caseiro"), None);
+    assert!(dono.node.changes().is_empty());
+}
+
+#[test]
+fn comunitario_arquivo_diferente_do_pedido_nao_instala() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo, name) = community_pair(&server, tmp.path());
+    dono.accept_files(&amigo, &name, true);
+    amigo.member_zip(&name, "feito em casa").unwrap();
+    wait_until("o pedido chegar", || !dono.node.changes().is_empty());
+    let asked = dono.node.changes().remove(0);
+    let mut files = dono.node.change_files(&asked).unwrap();
+    let other = zip_of(&[
+        ("manifest.json", r#"{"name":"Caseiro","version_number":"1.0.0"}"#),
+        ("mod.dll", "outra coisa"),
+    ]);
+    files.insert("Local-Caseiro".into(), other);
+
+    let mut profile = dono.open("Turma");
+    let applied = community::apply(&dono.env(), &index(), &mut profile, &asked.change, &files).unwrap();
+
+    assert_eq!(applied.missing, ["Local-Caseiro"]);
+    assert_eq!(dono.dll("Turma", "Local-Caseiro"), None);
 }
 
 #[test]

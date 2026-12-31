@@ -320,6 +320,10 @@ pub struct Modpack {
     /// Pode receber mods: é meu, ou é comunitário e fui convidado.
     open: bool,
     shared: bool,
+    /// Fui convidado a mexer nele, ou convidei alguém para o meu.
+    community: bool,
+    /// Quem convidei para o meu.
+    members: Vec<String>,
 }
 
 #[tauri::command(async)]
@@ -337,6 +341,15 @@ pub fn modpacks(state: State<AppState>) -> Reply<Vec<Modpack>> {
             };
             let follow = Follow::load(&profile);
             let open = follow.as_ref().is_none_or(|f| f.community);
+            let invited = follow.as_ref().is_some_and(|f| f.community);
+            let members: Vec<String> = match &state.network {
+                Ok(node) if follow.is_none() => {
+                    let ids = node.members(&game, &name);
+                    let friends = node.friends().into_iter();
+                    friends.filter(|f| ids.contains(&f.id)).map(|f| f.name).collect()
+                }
+                _ => Vec::new(),
+            };
             let follows = follow.map(|f| f.owner_name);
             // O "Padrão" vazio é criado sozinho ao abrir o jogo: não é modpack.
             if profile.mods.is_empty() && follows.is_none() && name == "Padrão" {
@@ -349,8 +362,58 @@ pub fn modpacks(state: State<AppState>) -> Reply<Vec<Modpack>> {
                 follows,
                 open,
                 shared: state.network.as_ref().is_ok_and(|n| n.is_shared(&game, &name)),
+                community: invited || !members.is_empty(),
+                members,
                 profile: name,
             });
+        }
+    }
+    Ok(found)
+}
+
+/// Um modpack comunitário para o qual fui convidado e ainda não sigo.
+#[derive(Serialize)]
+pub struct Invite {
+    friend: String,
+    name: String,
+    slot: String,
+    game: String,
+    profile: String,
+    mods: usize,
+}
+
+#[tauri::command(async)]
+pub fn community_invites(state: State<AppState>) -> Reply<Vec<Invite>> {
+    let Ok(node) = &state.network else {
+        return Ok(Vec::new());
+    };
+    let catalog = state.catalog().map_err(text)?;
+    let mut found = Vec::new();
+    for friend in node.friends() {
+        // Sem servidor não há o que listar.
+        let Ok(packs) = node.remote_packs(&friend.id) else {
+            continue;
+        };
+        for pack in packs {
+            if !pack.community || catalog.game(&pack.game_id).is_none() {
+                continue;
+            }
+            let followed = profile::list(&state.data, &pack.game_id).iter().any(|name| {
+                Profile::open(&state.data, &pack.game_id, name)
+                    .ok()
+                    .and_then(|p| Follow::load(&p))
+                    .is_some_and(|f| f.owner == friend.id && f.slot == pack.slot)
+            });
+            if !followed {
+                found.push(Invite {
+                    friend: friend.id.clone(),
+                    name: friend.name.clone(),
+                    slot: pack.slot,
+                    game: pack.game_id,
+                    profile: pack.profile,
+                    mods: pack.mods,
+                });
+            }
         }
     }
     Ok(found)
@@ -392,39 +455,50 @@ fn tell_owner(state: &AppState, game: &str, profile: &str, before: &[InstalledMo
     state.network()?.change(game, profile, add, remove)
 }
 
-/// Aplica o pedido de um convidado. `Ok(None)`: o jogo está aberto, fica para
-/// depois.
+/// Aplica o pedido de um convidado. `Ok(None)`: o jogo está aberto ou o arquivo
+/// dele ainda não veio; fica para depois.
 pub fn apply_change(state: &AppState, asked: &Incoming) -> anyhow::Result<Option<Applied>> {
     let catalog = state.catalog()?;
     let info = supported(&catalog, &asked.game_id)?;
     if detect::running(&info.exe_names) {
         return Ok(None);
     }
+    // O `.zip` vem do PC de quem pediu; sem o app dele aberto, fica para depois.
+    let Some(files) = state.network()?.change_files(asked) else {
+        return Ok(None);
+    };
     let mut index = state.index(info, false)?;
     // O convidado pode ter um mod publicado depois da nossa última atualização.
-    let listed = |m: &PackMod| index.get(&m.full_name).and_then(|p| p.version(&m.version)).is_some();
+    let listed = |m: &PackMod| {
+        m.local || index.get(&m.full_name).and_then(|p| p.version(&m.version)).is_some()
+    };
     if !asked.change.add.iter().all(listed) {
         index = state.index(info, true).unwrap_or(index);
     }
     let _lock = state.writing.lock().unwrap();
     let mut profile = Profile::open(&state.data, &asked.game_id, &asked.profile)?;
     ensure_editable(&profile)?;
-    let applied = community::apply(&state.env(&catalog, info), &index, &mut profile, &asked.change)?;
+    let env = state.env(&catalog, info);
+    let applied = community::apply(&env, &index, &mut profile, &asked.change, &files)?;
     state.network()?.finish_change(&asked.change.id)?;
     Ok(Some(applied))
 }
 
 /// Quem pode pôr e tirar mods deste perfil; lista vazia desliga.
 #[tauri::command(async)]
-pub fn set_community(state: State<AppState>, game: String, profile: String, members: Vec<String>) -> Reply<()> {
+pub fn set_community(
+    state: State<AppState>,
+    game: String,
+    profile: String,
+    members: Vec<String>,
+    files: bool,
+) -> Reply<()> {
     open_profile(&state, &game, &profile).map_err(text)?;
     {
         let _lock = state.writing.lock().unwrap();
-        state
-            .network()
-            .map_err(text)?
-            .set_members(&game, &profile, &members)
-            .map_err(text)?;
+        let node = state.network().map_err(text)?;
+        node.set_members(&game, &profile, &members).map_err(text)?;
+        node.set_accept_files(&game, &profile, files).map_err(text)?;
     }
     match publish(&state).into_iter().find(|(name, _)| *name == profile) {
         Some((_, error)) => Err(error),
@@ -587,11 +661,36 @@ pub fn install_local(state: State<AppState>, game: String, profile: String) -> R
     let catalog = state.catalog().map_err(text)?;
     let info = supported(&catalog, &game).map_err(text)?;
     let _lock = state.writing.lock().unwrap();
-    let mut profile = Profile::open(&state.data, &game, &profile).map_err(text)?;
-    ensure_editable(&profile).map_err(text)?;
-    manager::install_local(&state.env(&catalog, info), &mut profile, &bytes)
-        .map(Some)
-        .map_err(text)
+    let name = profile;
+    let mut profile = Profile::open(&state.data, &game, &name).map_err(text)?;
+    let follow = Follow::load(&profile);
+    let member = follow.as_ref().is_some_and(|f| f.community);
+    match follow {
+        Some(f) if member && !f.files => {
+            return Err(format!("{} não aceita .zip neste modpack", f.owner_name));
+        }
+        Some(_) if member => {}
+        _ => ensure_editable(&profile).map_err(text)?,
+    }
+    let added = manager::install_local(&state.env(&catalog, info), &mut profile, &bytes)
+        .map_err(text)?;
+    if member {
+        // O dono busca o arquivo daqui quando receber o pedido.
+        let wanted = profile.find(&added).map(community::wanted);
+        let told = state
+            .network()
+            .and_then(|n| n.change(&game, &name, wanted.into_iter().collect(), Vec::new()));
+        if let Err(error) = told {
+            // Sem pedido, o perfil volta ao do dono na próxima sincronização.
+            manager::uninstall(&mut profile, &added).map_err(text)?;
+            if let Some(mut follow) = Follow::load(&profile) {
+                follow.revision.clear();
+                follow.save(&profile).map_err(text)?;
+            }
+            return Err(text(error));
+        }
+    }
+    Ok(Some(added))
 }
 
 #[tauri::command(async)]
@@ -944,6 +1043,8 @@ pub struct FollowView {
     community: bool,
     /// Mudanças minhas que o dono ainda não respondeu.
     pending: usize,
+    /// Como convidado, posso mandar `.zip`.
+    files: bool,
 }
 
 #[derive(Serialize)]
@@ -952,6 +1053,8 @@ pub struct ProfileInfo {
     follow: Option<FollowView>,
     /// Convidados a pôr e tirar mods deste perfil.
     members: Vec<String>,
+    /// Aceito `.zip` deles.
+    accept_files: bool,
 }
 
 #[tauri::command(async)]
@@ -975,10 +1078,12 @@ pub fn profile_info(state: State<AppState>, game: String, profile: String) -> Re
         auto: !f.paused,
         community: f.community,
         pending: f.pending.len(),
+        files: f.community && f.files,
     });
     Ok(ProfileInfo {
         shared: node.is_some_and(|n| n.is_shared(&game, &profile)),
         members: node.map(|n| n.members(&game, &profile)).unwrap_or_default(),
+        accept_files: node.is_some_and(|n| n.accept_files(&game, &profile)),
         follow,
     })
 }

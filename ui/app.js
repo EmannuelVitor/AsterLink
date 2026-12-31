@@ -639,6 +639,7 @@ async function renderProfile() {
     call("profile_info", { game: game.id, profile: app.profile }),
   ]);
   if (!names || !info || app.panel !== "profile" || !pane.isConnected) return;
+  app.shown = JSON.stringify([names, info]);
   const share = el("input", {
     type: "checkbox",
     class: "switch",
@@ -690,12 +691,13 @@ function communityBlock(game, info) {
   const profile = app.profile;
   const names = app.net.friends.filter((f) => info.members.includes(f.id)).map((f) => f.name);
   const on = info.shared && names.length > 0;
+  const zips = info.accept_files ? ", inclusive .zip," : "";
   return el(
     "div",
     { class: "community" },
     el("h3", {}, "Modpack comunitário"),
     el("p", { class: "muted small" }, on
-      ? `${names.join(", ")} ${names.length > 1 ? "podem" : "pode"} pôr e tirar mods. O que pedirem é aplicado aqui com o app aberto e o jogo fechado.`
+      ? `${names.join(", ")} ${names.length > 1 ? "podem" : "pode"} pôr e tirar mods${zips} e o que pedirem é aplicado aqui com o app aberto e o jogo fechado.`
       : "Convide amigos para pôr e tirar mods junto com você."),
     button(on ? "Mudar convidados" : "Convidar amigos", () => inviteDialog(game, profile, info), "", { "data-key": "community" }),
   );
@@ -708,6 +710,7 @@ function inviteDialog(game, profile, info) {
     const box = el("input", { type: "checkbox", class: "switch", checked: info.members.includes(friend.id), "data-key": `member:${friend.id}` });
     return { friend, box, row: el("label", { class: "row" }, box, friend.name) };
   });
+  const files = el("input", { type: "checkbox", class: "switch", checked: info.accept_files, "data-key": "community-files" });
   modal(
     "Modpack comunitário",
     el(
@@ -715,14 +718,16 @@ function inviteDialog(game, profile, info) {
       { class: "field" },
       el("p", { class: "muted small" }, "Quem for marcado pode pôr e tirar mods. Os outros amigos continuam só acompanhando. Quem ainda não segue este modpack precisa clicar em Seguir."),
       rows.map((r) => r.row),
+      el("label", { class: "notice row" }, files, el("span", { class: "grow" }, "Aceitar .zip dos convidados: mods de fora da Thunderstore, que vêm do PC deles. São programas que vão rodar no seu PC.")),
     ),
     (close) => [
       button("Cancelar", close, "ghost"),
       button("Salvar", async () => {
         const members = rows.filter((r) => r.box.checked).map((r) => r.friend.id);
         close();
-        await call("set_community", { game, profile, members });
-        renderPanel();
+        await call("set_community", { game, profile, members, files: files.checked });
+        if (app.view === "packs") renderPacks();
+        else renderPanel();
       }, "primary", { "data-key": "community-save" }),
     ],
   );
@@ -757,29 +762,33 @@ function renameProfile(game, name, done) {
 
 /* ---------- seus modpacks ---------- */
 
-async function renderPacks() {
+/** `fresh`: dados novos para a tela já aberta, que troca sem o carregando. */
+async function renderPacks(fresh) {
   backdrop(null);
   const page = (...content) =>
     el("div", { class: "space-page" },
       el("div", { class: "page-title" }, el("h1", {}, "Seus modpacks"), button("Novo modpack", newModpack, "primary", { "data-key": "new-pack" })),
       ...content);
-  swap(main, page(spinner()));
+  if (!fresh) swap(main, page(spinner()));
   if (!app.games.length) app.games = (await call("list_games")) || [];
-  const packs = await call("modpacks");
+  const [packs, invites] = fresh || (await Promise.all([call("modpacks"), call("community_invites")]));
   if (app.view !== "packs" || !packs) return;
+  app.shown = JSON.stringify([packs, invites]);
   const games = new Map(app.games.map((game) => [game.id, game]));
   const sorted = packs
     .filter((pack) => games.has(pack.game))
     .sort((a, b) =>
       games.get(a.game).name.localeCompare(games.get(b.game).name) || a.profile.localeCompare(b.profile));
-  if (!sorted.length) {
+  const invited = (invites || []).filter((invite) => games.has(invite.game));
+  const shared = sorted.filter((pack) => pack.community).length + invited.length;
+  if (!sorted.length && !invited.length) {
     swap(main, page(el("p", {}, "Nenhum modpack ainda. Abra um jogo na Biblioteca e instale um mod.")));
     return;
   }
   const counts = new Map();
   for (const pack of sorted) counts.set(pack.game, (counts.get(pack.game) || 0) + 1);
   // O jogo escolhido antes pode ter ficado sem modpack.
-  if (!counts.has(app.packGame)) app.packGame = null;
+  if (app.packGame !== "community" && !counts.has(app.packGame)) app.packGame = null;
 
   const list = el("div", { class: "packs" });
   const menu = el("nav", { class: "pack-games", "aria-label": "Jogos com modpack" });
@@ -791,9 +800,17 @@ async function renderPacks() {
       item.classList.toggle("current", current);
       item.setAttribute("aria-pressed", String(current));
     }
-    swap(list, sorted
-      .filter((pack) => !id || pack.game === id)
-      .map((pack) => packRow(pack, games.get(pack.game))));
+    const only = id === "community";
+    const rows = sorted
+      .filter((pack) => !id || (only ? pack.community : pack.game === id))
+      .map((pack) => packRow(pack, games.get(pack.game)));
+    // Convite que ainda não virou perfil não aparece em nenhum outro lugar daqui.
+    const open = invited
+      .filter((invite) => !id || only || invite.game === id)
+      .map((invite) => inviteRow(invite, games.get(invite.game)));
+    swap(list, open, rows, only && !shared
+      ? el("p", { class: "muted" }, "Nenhum modpack comunitário. Num modpack seu, clique em Mais e depois em Convidar amigos.")
+      : null);
   };
   const item = (id, name, art, count) =>
     el(
@@ -805,10 +822,12 @@ async function renderPacks() {
     );
   menu.append(
     item(null, "Todos os jogos", el("span", { class: "pack-all" }, glyph("games")), sorted.length),
+    item("community", "Comunitários", el("span", { class: "pack-all" }, glyph("friends")), shared),
     ...[...counts].map(([id, count]) => item(id, games.get(id).name, packCover(games.get(id)), count)),
   );
-  swap(main, page(el("div", { class: "packs-layout" }, menu, list)));
+  // A lista é montada antes de entrar na tela, para o foco achar o mesmo botão.
   pick(app.packGame);
+  swap(main, page(el("div", { class: "packs-layout" }, menu, list)));
 }
 
 /** A mesma capa da Biblioteca: arte de fundo e o nome do jogo por cima. */
@@ -840,12 +859,13 @@ function packRow(pack, game) {
         ? el("div", { class: "pack-icons" }, pack.first.map(([, icon]) => picture(icon)))
         : null,
       names.length ? el("p", { class: "pack-names" }, names.join(", ") + (more > 0 ? ` e mais ${more}` : "")) : null,
+      pack.members.length ? el("p", { class: "muted small" }, `Com ${pack.members.join(", ")}`) : null,
       pack.follows || pack.shared
         ? el(
             "div",
             { class: "row" },
             pack.follows ? el("span", { class: "chip on" }, `acompanha ${pack.follows}`) : null,
-            pack.follows && pack.open ? el("span", { class: "chip on" }, "comunitário") : null,
+            pack.community ? el("span", { class: "chip community-chip" }, "comunitário") : null,
             pack.shared ? el("span", { class: "chip on" }, "compartilhado") : null,
           )
         : null,
@@ -857,6 +877,25 @@ function packRow(pack, game) {
       button("Renomear", () => renameProfile(pack.game, pack.profile, renderPacks), "", { "data-key": `rename:${key}` }),
       button("Mais", () => packMenu(pack, game), "ghost", { "data-key": `more:${key}` }),
     ),
+  );
+}
+
+function inviteRow(invite, game) {
+  const friend = { id: invite.friend, name: invite.name };
+  const pack = { slot: invite.slot, game_id: invite.game, profile: invite.profile, mods: invite.mods };
+  return el(
+    "article",
+    { class: "pack invite" },
+    packCover(game),
+    el(
+      "div",
+      { class: "pack-info" },
+      el("h2", { class: "clip" }, invite.profile),
+      el("p", {}, `${game.name} · ${invite.mods} ${invite.mods === 1 ? "mod" : "mods"}`),
+      el("p", { class: "muted small" }, `${invite.name} convidou você para pôr e tirar mods.`),
+      el("div", { class: "row" }, el("span", { class: "chip community-chip" }, "convite")),
+    ),
+    el("div", { class: "pack-actions" }, button("Seguir", () => followPack(friend, pack), "primary", { "data-key": `invite:${invite.friend}:${invite.slot}` })),
   );
 }
 
@@ -876,7 +915,14 @@ function packMenu(pack, game) {
   let close = () => {};
   const list = el("div", { class: "choices" });
   close = modal(pack.profile, list, (c) => [button("Fechar", c, "ghost")]);
+  const invite = async () => {
+    const info = await call("profile_info", { game: pack.game, profile: pack.profile });
+    if (!info) return;
+    app.profile = pack.profile;
+    inviteDialog(pack.game, pack.profile, info);
+  };
   list.append(
+    pack.follows ? "" : button("Convidar amigos", choose(close, invite), "", { "data-key": "pack-invite" }),
     button("Duplicar", choose(close, () => duplicatePack(pack.game, pack.profile, renderPacks))),
     button("Exportar código", choose(close, () => exportPack(pack.game, pack.profile))),
     button("Apagar", choose(close, () => deletePack(pack.game, pack.profile, renderPacks)), "danger"),
@@ -980,6 +1026,7 @@ async function renderInstalled() {
     call("profile_info", { game, profile }),
   ]);
   if (!mods || !info || app.panel !== "installed" || app.profile !== profile || !pane.isConnected) return;
+  app.shown = JSON.stringify([mods, info]);
   const follow = info.follow;
   // Perfil de amigo é só para ver, a não ser que eu tenha sido convidado.
   const fixed = Boolean(follow) && !follow.community;
@@ -992,10 +1039,13 @@ async function renderInstalled() {
         renderInstalled();
       }
     });
+  const zipAllowed = !follow || follow.files;
   const localButton = button("Instalar de um .zip", () =>
     confirmBox(
       "Mod de fora da Thunderstore",
-      "Um mod é um programa que vai rodar no seu PC. Só instale arquivos de quem você confia.",
+      follow
+        ? `Um mod é um programa que vai rodar no seu PC e no de ${follow.owner_name}. Só instale arquivos de quem você confia.`
+        : "Um mod é um programa que vai rodar no seu PC. Só instale arquivos de quem você confia.",
       "Escolher arquivo",
       local,
     ),
@@ -1005,7 +1055,7 @@ async function renderInstalled() {
   if (!mods.length) {
     swap(
       pane,
-      paneHead("Meus mods", configs, follow ? null : localButton),
+      paneHead("Meus mods", configs, zipAllowed ? localButton : null),
       banner,
       el("div", { class: "empty" }, el("p", {}, "Este perfil ainda não tem mods."), el("p", {}, !follow ? "Abra “Buscar mods” para começar." : follow.synced ? "O modpack do seu amigo não tem mods." : "Eles chegam na primeira sincronização.")),
     );
@@ -1106,7 +1156,7 @@ async function renderInstalled() {
             }), "primary")
         : null,
       configs,
-      follow ? null : localButton,
+      zipAllowed ? localButton : null,
     ),
     banner,
     search,
@@ -1510,7 +1560,7 @@ function followBanner(game, profile, follow) {
       renderGame();
     });
   const how = follow.community
-    ? `Modpack comunitário: você pode pôr e tirar mods, e o que mudar vale para todos depois que o app de ${follow.owner_name} aplicar.`
+    ? `Modpack comunitário: você pode pôr e tirar mods${follow.files ? ", inclusive .zip," : ""} e o que mudar vale para todos depois que o app de ${follow.owner_name} aplicar.`
     : follow.auto
       ? "Atualiza sozinho quando o modpack muda, mesmo com o amigo offline."
       : "Atualização automática desligada: só muda quando você clicar em Sincronizar agora.";
@@ -1525,7 +1575,7 @@ function followBanner(game, profile, follow) {
       el("span", { class: `chip ${follow.online ? "on" : ""}` }, follow.online ? "Amigo online" : "Amigo offline"),
     ),
     follow.error ? el("p", { class: "notice error" }, follow.error) : null,
-    follow.pending ? el("p", { class: "notice" }, `${waiting} esperando ${follow.owner_name} abrir o app, com o jogo fechado.`) : null,
+    follow.pending ? el("p", { class: "notice" }, `${waiting} esperando ${follow.owner_name} abrir o app, com o jogo fechado.${follow.files ? " Para um .zip, deixe o seu aberto também." : ""}`) : null,
     follow.skipped.length ? el("p", { class: "notice" }, `Fora do seu perfil, por não virem da Thunderstore: ${follow.skipped.join(", ")}`) : null,
     el("label", { class: "row", style: "margin-top:.9rem" }, auto, "Sincronizar automaticamente"),
     el("div", { class: "row", style: "margin-top:.8rem" }, button("Sincronizar agora", sync, "primary"), button("Copiar para um perfil meu", copy, "", { "data-key": "copy-profile" }), button("Parar de seguir", stop, "ghost")),
@@ -2317,6 +2367,36 @@ function tellOwnMods(mods) {
     list("Deu erro", mods.errored)), (close) => [button("Entendi", close, "primary")]);
 }
 
+/* ---------- tela em dia sem F5 ---------- */
+
+/** Refaz a tela aberta quando o que ela mostra mudou: convite, pedido aceito,
+    modpack sincronizado. Com janela aberta, tarefa rodando ou alguém
+    digitando, fica para a próxima. */
+let checking = false;
+async function keepFresh() {
+  const typing = main.querySelector("input:not([type=checkbox]):focus, textarea:focus, select:focus");
+  if (checking || app.busy || closeModal || typing || document.hidden) return;
+  const [view, panel, profile] = [app.view, app.panel, app.profile];
+  const game = app.game?.id;
+  let fetch;
+  if (view === "packs") fetch = [invoke("modpacks"), invoke("community_invites")];
+  else if (view === "game" && panel === "installed") fetch = [invoke("installed", { game, profile }), invoke("profile_info", { game, profile })];
+  else if (view === "game" && panel === "profile") fetch = [invoke("profiles", { game }), invoke("profile_info", { game, profile })];
+  else return;
+  checking = true;
+  try {
+    const data = await Promise.all(fetch);
+    const moved = app.view !== view || app.panel !== panel || app.profile !== profile || closeModal || app.busy;
+    if (moved || JSON.stringify(data) === app.shown) return;
+    if (view === "packs") await renderPacks(data);
+    else renderPanel();
+  } catch {
+    // O perfil pode ter sumido agora há pouco; a próxima volta acerta.
+  } finally {
+    checking = false;
+  }
+}
+
 async function refreshNetwork() {
   if (app.info.network_error) return netLabel();
   const before = app.net.requests.length;
@@ -2347,7 +2427,9 @@ async function start() {
   // O navegador só conta do controle depois do primeiro botão apertado.
   window.addEventListener("gamepadconnected", watchPad);
   if (anyPad()) watchPad();
-  await listen("net-changed", () => refreshNetwork().then(refreshParty).then(() => app.drawPicks?.()).catch(() => {}));
+  await listen("net-changed", () => refreshNetwork().then(refreshParty).then(() => app.drawPicks?.()).then(keepFresh).catch(() => {}));
+  // Pega o que não vira evento.
+  setInterval(keepFresh, 10000);
   await listen("party-changed", () => refreshParty());
   await listen("mods-checked", ({ payload }) => tellOwnMods(payload));
   await listen("tray", ({ payload }) => {
@@ -2370,22 +2452,19 @@ async function start() {
   });
   await listen("synced", ({ payload: [game, profile, result] }) => {
     tellSync(profile, result);
-    if (app.view === "game" && app.game?.id === game && app.profile === profile && app.panel === "installed" && !closeModal) renderPanel();
+    keepFresh();
   });
-  const onProfile = (profile) => app.view === "game" && app.profile === profile && !closeModal;
   await listen("community", ({ payload: [friend, profile, result] }) => {
     const did = [result.added.length ? `pôs ${result.added.join(", ")}` : "", result.removed.length ? `tirou ${result.removed.join(", ")}` : ""].filter(Boolean).join(" e ");
     if (did) toast(`"${profile}": ${friend} ${did}.`);
-    if (result.missing.length) toast(`Não achei na Thunderstore o que ${friend} pediu: ${result.missing.join(", ")}`, true);
-    if (onProfile(profile) && app.panel === "installed") renderPanel();
+    if (result.missing.length) toast(`Não entrou o que ${friend} pediu: ${result.missing.join(", ")}`, true);
+    keepFresh();
   });
   await listen("invited", ({ payload: [profile, open] }) => {
     toast(open ? `Você foi convidado a pôr e tirar mods em "${profile}".` : `"${profile}": o convite para mexer no modpack foi retirado.`);
-    if (onProfile(profile)) renderPanel();
+    keepFresh();
   });
-  await listen("answered", ({ payload: profile }) => {
-    if (onProfile(profile) && app.panel === "installed") renderPanel();
-  });
+  await listen("answered", () => keepFresh());
   await listen("sync-failed", ({ payload: [profile, message] }) => toast(`"${profile}": ${message}`, true));
   app.info = await invoke("get_state");
   if (!app.info.network_error) app.card = (await call("my_card")) || app.card;

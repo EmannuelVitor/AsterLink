@@ -64,6 +64,7 @@ fn main() {
             commands::delete_profile,
             commands::rename_profile,
             commands::modpacks,
+            commands::community_invites,
             commands::installed,
             commands::search,
             commands::refresh_mods,

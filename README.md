@@ -41,7 +41,7 @@ O perfil seguido fica igual ao do dono: mods, versões, ligado ou desligado e co
 
 ### Modpacks e mods
 
-- Em **Seus modpacks** dá para criar um modpack, abrir, renomear, duplicar e apagar. O menu ao lado mostra só os de um jogo.
+- Em **Seus modpacks** dá para criar um modpack, abrir, renomear, duplicar e apagar. O menu ao lado mostra só os de um jogo, ou só os comunitários, com os convites que você ainda não seguiu.
 - **Exportar código** gera um código do r2modman, para quem não usa o AsterLink. A lista de mods e as configurações ficam no servidor da Thunderstore, e quem tiver o código baixa. Mods instalados de um `.zip` não vão junto.
 - Em **Meus mods** há busca, e **Versão** instala uma versão anterior de um mod. Ela fica presa: **Atualizar tudo** não mexe nela.
 - **Configurações dos mods** edita os arquivos do BepInEx, criados na primeira vez que o jogo abre com os mods. Salve com o jogo fechado.
@@ -49,7 +49,9 @@ O perfil seguido fica igual ao do dono: mods, versões, ligado ou desligado e co
 
 ### Modpack comunitário
 
-Para um modpack que o grupo monta junto, o dono abre a aba **Perfil** do jogo, clica em **Convidar amigos** e marca quem pode mexer. O convidado clica em **Seguir** em **Modpacks dos amigos**, se ainda não seguia, e passa a poder pôr, tirar e trocar a versão dos mods. Ligar e desligar mod, instalar um `.zip` e editar configurações continuam só com o dono.
+Para um modpack que o grupo monta junto, o dono abre a aba **Perfil** do jogo, clica em **Convidar amigos** e marca quem pode mexer. O mesmo convite está em **Seus modpacks**, no botão **Mais**. O convidado clica em **Seguir**, em **Seus modpacks** ou em **Modpacks dos amigos**, se ainda não seguia, e passa a poder pôr, tirar e trocar a versão dos mods. Ligar e desligar mod e editar configurações continuam só com o dono.
+
+Para os convidados também instalarem mods de um `.zip`, o dono marca **Aceitar .zip dos convidados** no convite. Vem desligado, porque são programas que vão rodar no PC dele. O arquivo vai do PC de quem pôs para o do dono, então os dois precisam estar com o app aberto. Os outros convidados só recebem o arquivo se marcaram que confiam nos arquivos do dono ao seguir.
 
 A mudança aparece na hora para quem fez, e vale para todos depois que o app do dono a aplica, com o app aberto e o jogo fechado. Enquanto isso, a tela do convidado diz quantas estão esperando. O pedido espera no servidor por até 3 dias, como uma mensagem do chat, e o app de quem pediu manda de novo se não vier a confirmação. Dono e convidados precisam de uma versão do app que tenha essa função.
 
