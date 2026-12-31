@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 const FOLDER: &str = "BepInEx/config";
 /// Maior arquivo que a tela abre para editar.
-const MAX_EDIT: u64 = 512 * 1024;
+pub(crate) const MAX_EDIT: u64 = 512 * 1024;
 
 #[derive(Debug, Serialize)]
 pub struct ConfigFile {
@@ -215,6 +215,49 @@ pub fn set(text: &str, section: &str, key: &str, value: &str) -> Result<String> 
     Ok(changed)
 }
 
+/// [`set`] que também acrescenta a opção, ou a seção, se não estiver lá.
+pub fn put(text: &str, section: &str, key: &str, value: &str) -> String {
+    if let Ok(changed) = set(text, section, key, value) {
+        return changed;
+    }
+    let end = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let line = format!("{key} = {value}{end}");
+    let mut out = String::new();
+    let mut done = false;
+    for whole in text.split_inclusive('\n') {
+        out.push_str(whole);
+        let body = whole.trim_start_matches('\u{feff}').trim();
+        if !done && section_name(body) == Some(section) {
+            done = true;
+            if !whole.ends_with('\n') {
+                out.push_str(end);
+            }
+            out.push_str(&line);
+        }
+    }
+    if !done {
+        if !out.is_empty() {
+            if !out.ends_with('\n') {
+                out.push_str(end);
+            }
+            out.push_str(end);
+        }
+        out.push_str(&format!("[{section}]{end}{line}"));
+    }
+    out
+}
+
+/// `have` já tem todas as opções de `wanted`, com os mesmos valores.
+pub(crate) fn covers(have: &str, wanted: &[u8]) -> bool {
+    let wanted = entries(&String::from_utf8_lossy(wanted));
+    let have = entries(have);
+    !wanted.is_empty()
+        && wanted.iter().all(|w| {
+            have.iter()
+                .any(|h| h.section == w.section && h.key == w.key && h.value == w.value)
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -275,6 +318,17 @@ Sem comentario=\r\n";
         assert_eq!(changed, CFG.replace("Ligado = true", "Ligado = false"));
         assert!(set(CFG, "Geral", "Sumiu", "1").is_err());
         assert!(set(CFG, "Geral", "Ligado", "a\nb").is_err(), "um valor não vira duas linhas");
+    }
+
+    #[test]
+    fn poe_o_valor_mesmo_que_a_opcao_ainda_nao_esteja_la() {
+        assert_eq!(put(CFG, "Geral", "Modo", "C"), set(CFG, "Geral", "Modo", "C").unwrap());
+        let added = put(CFG, "Geral", "Nova", "1");
+        assert!(added.contains("[Geral]\r\nNova = 1\r\n"), "{added:?}");
+        assert_eq!(added.replace("Nova = 1\r\n", ""), CFG);
+        let added = put("[A]\nX = 1\n", "B", "Y", "2");
+        assert_eq!(added, "[A]\nX = 1\n\n[B]\nY = 2\n");
+        assert_eq!(put("", "B", "Y", "2"), "[B]\nY = 2\n");
     }
 
     #[test]

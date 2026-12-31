@@ -4,12 +4,13 @@
 
 // Trocar a cada versão: um teste em src-tauri/src/main.rs confere o número.
 const NEWS = {
-  version: "1.4.0",
+  version: "1.5.0",
   groups: [
-    ["Aviso de mod com erro", [
-      "Se um mod repetir erro sem parar durante a partida, o app diz o nome dele, na tela e pelo Windows. É o tipo de problema que costuma derrubar o FPS.",
-      "Vale para o jogo aberto pelo AsterLink, com o app aberto.",
-      "Numa party, o anfitrião também fica sabendo, se os dois estiverem nesta versão.",
+    ["Modpack comunitário", [
+      "Quem você convida agora muda as configurações dos mods também, em Meus mods, Configurações dos mods. Vale para todos depois que o app do dono aplica, com o app aberto e o jogo fechado.",
+      "O convidado muda pelos campos. Ligar e desligar mod continua só com o dono.",
+      "Pedir muitos mods de uma vez não fica mais parado sem chegar ao dono.",
+      "O dono e os convidados precisam desta versão.",
     ]],
   ],
 };

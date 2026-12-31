@@ -697,7 +697,7 @@ function communityBlock(game, info) {
     { class: "community" },
     el("h3", {}, "Modpack comunitário"),
     el("p", { class: "muted small" }, on
-      ? `${names.join(", ")} ${names.length > 1 ? "podem" : "pode"} pôr e tirar mods${zips} e o que pedirem é aplicado aqui com o app aberto e o jogo fechado.`
+      ? `${names.join(", ")} ${names.length > 1 ? "podem" : "pode"} pôr e tirar mods${zips} e mudar as configurações deles. O que pedirem é aplicado aqui com o app aberto e o jogo fechado.`
       : "Convide amigos para pôr e tirar mods junto com você."),
     button(on ? "Mudar convidados" : "Convidar amigos", () => inviteDialog(game, profile, info), "", { "data-key": "community" }),
   );
@@ -716,7 +716,7 @@ function inviteDialog(game, profile, info) {
     el(
       "div",
       { class: "field" },
-      el("p", { class: "muted small" }, "Quem for marcado pode pôr e tirar mods. Os outros amigos continuam só acompanhando. Quem ainda não segue este modpack precisa clicar em Seguir."),
+      el("p", { class: "muted small" }, "Quem for marcado pode pôr e tirar mods e mudar as configurações deles. Os outros amigos continuam só acompanhando. Quem ainda não segue este modpack precisa clicar em Seguir."),
       rows.map((r) => r.row),
       el("label", { class: "notice row" }, files, el("span", { class: "grow" }, "Aceitar .zip dos convidados: mods de fora da Thunderstore, que vêm do PC deles. São programas que vão rodar no seu PC.")),
     ),
@@ -1228,9 +1228,12 @@ async function renderConfigFile(asText = false) {
     app.configFile = null;
     return renderConfig();
   }
-  // Num perfil que segue alguém, a sincronização desfaria a mudança.
-  const locked = Boolean(info.follow);
-  const form = !asText && view.entries.length > 0;
+  // Num perfil que segue alguém, a sincronização desfaria a mudança, a não ser
+  // que o dono do comunitário receba as opções de quem convidou.
+  const follow = info.follow;
+  const guest = Boolean(follow?.settings && path.toLowerCase().endsWith(".cfg") && view.entries.length);
+  const locked = Boolean(follow) && !guest;
+  const form = (guest || !asText) && view.entries.length > 0;
 
   const changed = new Map();
   let editor = null;
@@ -1239,7 +1242,7 @@ async function renderConfigFile(asText = false) {
       ? await call("config_save_values", { game, profile, path, before: view.text, changes: [...changed.values()] })
       : await call("config_save_text", { game, profile, path, before: view.text, content: editor.value });
     if (result === undefined) return;
-    toast("Configuração salva.");
+    toast(guest ? `Salvo. Vale para todos depois que o app de ${follow.owner_name} aplicar.` : "Configuração salva.");
     renderConfigFile(asText);
   }, "primary", { "data-key": "config-save", disabled: true });
   const dirty = () => {
@@ -1295,11 +1298,14 @@ async function renderConfigFile(asText = false) {
     pane,
     paneHead(configName(path),
       button("Voltar", leaveConfig, "", { "data-key": "config-back" }),
-      view.entries.length
+      view.entries.length && !guest
         ? button(asText ? "Ver como opções" : "Editar como texto", () => renderConfigFile(!asText), "ghost", { "data-key": "config-mode" })
         : null,
       save),
-    locked ? el("p", { class: "notice" }, `Este perfil segue ${info.follow.owner_name}: as configurações são só para ver.`) : null,
+    locked ? el("p", { class: "notice" }, follow.community && !follow.settings
+      ? `${follow.owner_name} precisa atualizar o AsterLink para os convidados mudarem configurações.`
+      : `Este perfil segue ${follow.owner_name}: as configurações são só para ver.`) : null,
+    guest ? el("p", { class: "notice" }, `Modpack comunitário: o que você salvar aqui vale para todos depois que o app de ${follow.owner_name} aplicar.`) : null,
     body,
   );
 }
@@ -1560,7 +1566,7 @@ function followBanner(game, profile, follow) {
       renderGame();
     });
   const how = follow.community
-    ? `Modpack comunitário: você pode pôr e tirar mods${follow.files ? ", inclusive .zip," : ""} e o que mudar vale para todos depois que o app de ${follow.owner_name} aplicar.`
+    ? `Modpack comunitário: você pode pôr e tirar mods${follow.files ? ", inclusive .zip," : ""}${follow.settings ? " e mudar as configurações deles" : ""}. O que mudar vale para todos depois que o app de ${follow.owner_name} aplicar.`
     : follow.auto
       ? "Atualiza sozinho quando o modpack muda, mesmo com o amigo offline."
       : "Atualização automática desligada: só muda quando você clicar em Sincronizar agora.";
@@ -2457,7 +2463,11 @@ async function start() {
     keepFresh();
   });
   await listen("community", ({ payload: [friend, profile, result] }) => {
-    const did = [result.added.length ? `pôs ${result.added.join(", ")}` : "", result.removed.length ? `tirou ${result.removed.join(", ")}` : ""].filter(Boolean).join(" e ");
+    const did = [
+      result.added.length ? `pôs ${result.added.join(", ")}` : "",
+      result.removed.length ? `tirou ${result.removed.join(", ")}` : "",
+      result.settings.length ? `mudou ${result.settings.join(", ")}` : "",
+    ].filter(Boolean).join(" e ");
     if (did) toast(`"${profile}": ${friend} ${did}.`);
     if (result.missing.length) toast(`Não entrou o que ${friend} pediu: ${result.missing.join(", ")}`, true);
     keepFresh();

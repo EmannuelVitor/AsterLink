@@ -149,6 +149,9 @@ pub struct Wrap {
     /// O dono aceita `.zip` dele: mods de fora da Thunderstore.
     #[serde(default)]
     pub files: bool,
+    /// O dono aceita que ele mude opções dos `.cfg` (quem é mais antigo não manda).
+    #[serde(default)]
+    pub settings: bool,
 }
 
 /// O que um amigo pede ao outro.

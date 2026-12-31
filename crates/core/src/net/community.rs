@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::chat::Content;
-use crate::community::{self as rules, Change, Circle, Incoming};
+use crate::community::{self as rules, Change, Circle, Incoming, Setting};
 use crate::link::sha256;
 use crate::pack::PackMod;
 use std::collections::BTreeMap;
@@ -105,6 +105,10 @@ impl Node {
             follow.files = wrap.files;
             changed = true;
         }
+        if follow.settings != wrap.settings {
+            follow.settings = wrap.settings;
+            changed = true;
+        }
         let has_file = |c: &Change| c.add.iter().any(|m| m.local);
         if !follow.files && follow.pending.iter().any(has_file) {
             // O dono deixou de aceitar: os arquivos que esperavam saem.
@@ -180,6 +184,42 @@ impl Node {
         Ok(())
     }
 
+    /// Do lado do convidado: opções de `.cfg` que ele mudou. Quem chama grava o
+    /// arquivo daqui.
+    pub fn change_settings(
+        &self,
+        game_id: &str,
+        local_profile: &str,
+        settings: Vec<Setting>,
+    ) -> Result<()> {
+        let profile = Profile::open(&self.inner.data, game_id, local_profile)?;
+        let mut follow =
+            Follow::load(&profile).ok_or_else(|| anyhow!("este perfil não segue ninguém"))?;
+        if !follow.community {
+            bail!("só quem foi convidado pode mexer neste modpack");
+        }
+        if !follow.settings {
+            bail!("{} precisa atualizar o AsterLink para receber configurações", follow.owner_name);
+        }
+        if settings.is_empty() {
+            return Ok(());
+        }
+        if !settings.iter().all(Setting::valid) {
+            bail!("essa configuração não pode ir para o modpack");
+        }
+        // De cada opção, só a última escolha fica esperando.
+        for change in follow.pending.iter_mut() {
+            change.configs.retain(|old| !settings.iter().any(|new| new.same(old)));
+        }
+        follow.pending.retain(|c| !c.is_empty());
+        follow.pending.extend(rules::split_settings(&follow.slot, settings));
+        follow.save(&profile)?;
+        if self.send_changes(&mut follow) {
+            follow.save(&profile)?;
+        }
+        Ok(())
+    }
+
     /// Manda o que ainda não saiu, ou saiu há tempo demais sem resposta. O que
     /// falhar fica para a próxima.
     pub(super) fn send_changes(&self, follow: &mut Follow) -> bool {
@@ -200,11 +240,19 @@ impl Node {
             bail!("sem conexão com o servidor");
         }
         let id = hex_encode(&random_bytes::<16>());
+        let mut change = Change {
+            sent_ms: 0,
+            ..change.clone()
+        };
+        // Da Thunderstore, o dono só usa nome e versão; o resto não caberia num
+        // pedido com muitos mods.
+        for m in change.add.iter_mut().filter(|m| !m.local) {
+            m.description.clear();
+            m.icon.clear();
+            m.dependencies.clear();
+        }
         let content = Content {
-            change: Some(Change {
-                sent_ms: 0,
-                ..change.clone()
-            }),
+            change: Some(change),
             ..Content::default()
         };
         let context = chat::chat_context(self.id(), owner, &id);
@@ -322,9 +370,12 @@ impl Inner {
         if inbox.iter().any(|c| c.change.id == change.id) || inbox.len() >= MAX_INBOX {
             return Ok(());
         }
-        // Quem trocou ou tirou um arquivo não tem mais o antigo para mandar.
+        // Quem trocou ou tirou um arquivo não tem mais o antigo para mandar, e de
+        // cada opção vale a escolha mais nova.
         for older in inbox.iter_mut() {
             if older.from == from && older.change.slot == change.slot {
+                let newer = &change.configs;
+                older.change.configs.retain(|old| !newer.iter().any(|new| new.same(old)));
                 older.change.drop_files(|name| {
                     change.add.iter().any(|m| m.full_name == name)
                         || change.remove.iter().any(|n| n == name)

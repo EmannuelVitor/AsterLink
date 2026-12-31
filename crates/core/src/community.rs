@@ -1,17 +1,18 @@
-//! Modpack comunitário: amigos convidados põem e tiram mods.
+//! Modpack comunitário: amigos convidados põem e tiram mods e mudam opções.
 //!
 //! O modpack continua sendo do dono, e só o PC dele publica. Quem foi
 //! convidado muda o próprio perfil e manda o pedido; o PC do dono aplica e
 //! publica de novo. Enquanto o dono não responde, o pedido continua valendo no
 //! perfil de quem pediu.
 
+use crate::config;
 use crate::link::sha256;
 use crate::manager::{self, InstallEnv};
-use crate::pack::{Pack, PackMod};
-use crate::paths::is_package_name;
+use crate::pack::{is_config_path, Pack, PackMod};
+use crate::paths::{is_package_name, join};
 use crate::profile::{InstalledMod, Profile};
 use crate::store::{Index, Want};
-use anyhow::Result;
+use anyhow::{bail, Context, Result};
 use modlink_proto::{hex_encode, random_bytes};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,6 +22,10 @@ use std::fs;
 pub(crate) const FILE: &str = "community.json";
 /// Mods num pedido só: um mod com todas as dependências cabe com folga.
 const MAX_CHANGE: usize = 60;
+/// Cifrado e em base64, um pedido tem que caber numa mensagem da caixa.
+const MAX_CHANGE_BYTES: usize = 8 * 1024;
+/// Há mods com listas compridas numa opção só.
+const MAX_VALUE: usize = 4000;
 /// Pedidos aceitos lembrados por convidado, para ele saber que pode esquecer.
 const KEEP_APPLIED: usize = 20;
 /// Sem resposta, o pedido é mandado de novo: o servidor só guarda por 3 dias.
@@ -37,8 +42,41 @@ pub struct Change {
     pub slot: String,
     pub add: Vec<PackMod>,
     pub remove: Vec<String>,
+    pub configs: Vec<Setting>,
     /// Quando foi mandado por último; 0 = ainda não saiu.
     pub sent_ms: u64,
+}
+
+/// Uma opção de um `.cfg` que o convidado mudou.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Setting {
+    /// Relativo ao perfil.
+    pub path: String,
+    pub section: String,
+    pub key: String,
+    pub value: String,
+}
+
+impl Setting {
+    /// Só muda um valor: nada que crie outra linha, outra seção ou outro arquivo.
+    pub fn valid(&self) -> bool {
+        let line = |text: &str, max: usize| {
+            text.len() <= max && !text.chars().any(|c| c.is_control() && c != '\t')
+        };
+        let name = |text: &str| !text.trim().is_empty() && line(text, 200);
+        self.path.len() <= 200
+            && is_config_path(&self.path)
+            && self.path.to_lowercase().ends_with(".cfg")
+            && name(&self.section)
+            && name(&self.key)
+            && !self.key.contains('=')
+            && !self.key.starts_with(['#', '['])
+            && line(&self.value, MAX_VALUE)
+    }
+
+    pub(crate) fn same(&self, other: &Setting) -> bool {
+        self.path == other.path && self.section == other.section && self.key == other.key
+    }
 }
 
 impl Change {
@@ -49,7 +87,7 @@ impl Change {
         let version = |v: &str| {
             !v.is_empty() && v.len() <= 32 && v.chars().all(|c| c.is_ascii_digit() || c == '.')
         };
-        let size = self.add.len() + self.remove.len();
+        let size = self.add.len() + self.remove.len() + self.configs.len();
         hex(&self.id)
             && hex(&self.slot)
             && (1..=MAX_CHANGE).contains(&size)
@@ -65,6 +103,7 @@ impl Change {
                 plain && is_package_name(&m.full_name)
             })
             && self.remove.iter().all(|name| is_package_name(name))
+            && self.configs.iter().all(Setting::valid)
     }
 
     /// Tira os `.zip` escolhidos. O que vem da Thunderstore fica.
@@ -73,7 +112,7 @@ impl Change {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.add.is_empty() && self.remove.is_empty()
+        self.add.is_empty() && self.remove.is_empty() && self.configs.is_empty()
     }
 
     pub(crate) fn due(&self, now_ms: u64) -> bool {
@@ -125,7 +164,8 @@ impl Circle {
         if self.members.is_empty() && self.applied.is_empty() {
             return String::new();
         }
-        sha256(&serde_json::to_vec(self).unwrap_or_default())
+        // O ":cfg" faz publicar de novo o que saiu antes de dar para mudar opções.
+        format!("{}:cfg", sha256(&serde_json::to_vec(self).unwrap_or_default()))
     }
 
     pub fn applied_for(&self, friend: &str) -> Vec<String> {
@@ -168,6 +208,28 @@ pub(crate) fn split(slot: &str, add: Vec<PackMod>, remove: Vec<String>) -> Vec<C
     changes
 }
 
+pub(crate) fn split_settings(slot: &str, settings: Vec<Setting>) -> Vec<Change> {
+    let new = || Change {
+        id: hex_encode(&random_bytes::<16>()),
+        slot: slot.into(),
+        ..Change::default()
+    };
+    let mut changes = Vec::new();
+    let (mut current, mut bytes) = (new(), 0);
+    for setting in settings {
+        let size = serde_json::to_vec(&setting).map_or(0, |json| json.len() + 1);
+        let full = current.configs.len() == MAX_CHANGE || bytes + size > MAX_CHANGE_BYTES;
+        if full && !current.configs.is_empty() {
+            changes.push(std::mem::replace(&mut current, new()));
+            bytes = 0;
+        }
+        bytes += size;
+        current.configs.push(setting);
+    }
+    changes.push(current);
+    changes
+}
+
 /// O modpack do dono com os pedidos que ele ainda não respondeu.
 pub(crate) fn overlay(pack: &mut Pack, pending: &[Change]) {
     for change in pending {
@@ -177,6 +239,17 @@ pub(crate) fn overlay(pack: &mut Pack, pending: &[Change]) {
                 Some(have) => *have = wanted.clone(),
                 None => pack.mods.push(wanted.clone()),
             }
+        }
+        for setting in &change.configs {
+            // Sem o arquivo no modpack, a sincronização não mexe no daqui.
+            let Some(file) = pack.configs.iter_mut().find(|f| f.path == setting.path) else {
+                continue;
+            };
+            let Some(text) = file.bytes().ok().and_then(|b| String::from_utf8(b).ok()) else {
+                continue;
+            };
+            let text = config::put(&text, &setting.section, &setting.key, &setting.value);
+            file.set_bytes(text.as_bytes());
         }
     }
 }
@@ -216,6 +289,30 @@ pub struct Applied {
     pub removed: Vec<String>,
     /// Não estão na lista da Thunderstore deste PC.
     pub missing: Vec<String>,
+    /// Opções mudadas, como "arquivo: opção".
+    pub settings: Vec<String>,
+}
+
+fn write_setting(profile: &Profile, setting: &Setting) -> Result<()> {
+    let target = join(&profile.dir, &setting.path).context("caminho inválido")?;
+    // Quem ainda não abriu o jogo com o mod não tem o arquivo: o BepInEx o
+    // completa depois, mantendo o valor.
+    let current = match fs::read_to_string(&target) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error.into()),
+    };
+    if current.len() as u64 > config::MAX_EDIT {
+        bail!("arquivo grande demais");
+    }
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(
+        target,
+        config::put(&current, &setting.section, &setting.key, &setting.value),
+    )?;
+    Ok(())
 }
 
 /// Aplica no perfil do dono. Dos mods da Thunderstore, descrição, ícone e
@@ -265,6 +362,15 @@ pub fn apply(
                 applied.added.push(manager::install_local(env, profile, zip)?);
             }
             None => applied.missing.push(asked.full_name.clone()),
+        }
+    }
+    // Depois dos mods, que podem trazer os próprios arquivos.
+    for setting in &change.configs {
+        let file = setting.path.rsplit('/').next().unwrap_or(&setting.path);
+        let label = format!("{}: {}", file.trim_end_matches(".cfg"), setting.key);
+        match write_setting(profile, setting) {
+            Ok(()) => applied.settings.push(label),
+            Err(_) => applied.missing.push(label),
         }
     }
     Ok(applied)
@@ -318,6 +424,49 @@ mod tests {
         let mut huge = change();
         huge.add = (0..61).map(|_| wanted("A-Um", "1.0.0")).collect();
         assert!(!huge.valid(), "grande demais");
+    }
+
+    fn setting(key: &str, value: &str) -> Setting {
+        Setting {
+            path: "BepInEx/config/jogo.cfg".into(),
+            section: "Geral".into(),
+            key: key.into(),
+            value: value.into(),
+        }
+    }
+
+    #[test]
+    fn configuracao_de_fora_so_mexe_em_opcao_de_cfg() {
+        let mut only = change();
+        only.add.clear();
+        only.configs = vec![setting("Vida", "500")];
+        assert!(only.valid());
+        for bad in [
+            "BepInEx/plugins/a.cfg",
+            "BepInEx/config/../../a.cfg",
+            "BepInEx/config/a.json",
+            "BepInEx/config/a.dll",
+        ] {
+            only.configs[0].path = bad.into();
+            assert!(!only.valid(), "{bad}");
+        }
+        for (key, value) in [("", "1"), ("a=b", "1"), ("#a", "1"), ("[a]", "1"), ("a", "1\n[x]")] {
+            only.configs = vec![setting(key, value)];
+            assert!(!only.valid(), "{key:?} {value:?}");
+        }
+        only.configs = vec![setting("Vida", &"9".repeat(4001))];
+        assert!(!only.valid(), "valor grande demais");
+    }
+
+    #[test]
+    fn muitas_configuracoes_viram_pedidos_que_cabem_na_caixa() {
+        let many = (0..80).map(|n| setting(&format!("Opcao{n}"), &"x".repeat(1000))).collect();
+        let changes = split_settings(&"b".repeat(32), many);
+        assert_eq!(changes.iter().map(|c| c.configs.len()).sum::<usize>(), 80);
+        for change in &changes {
+            assert!(change.valid());
+            assert!(serde_json::to_vec(change).unwrap().len() <= 10 * 1024);
+        }
     }
 
     #[test]

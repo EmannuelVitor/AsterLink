@@ -4,7 +4,8 @@
 use anyhow::{bail, Result};
 use modlink_core::card::Card;
 use modlink_core::catalog::Catalog;
-use modlink_core::community;
+use modlink_core::community::{self, Setting};
+use modlink_core::config;
 use modlink_core::chat::{Content, Gif, Suggestion};
 use modlink_core::http::Fetch;
 use modlink_core::manager::{self, InstallEnv};
@@ -1532,6 +1533,116 @@ fn community_pair(server: &TestServer, root: &Path) -> (Pc, Pc, String) {
     let name = amigo.follow(&dono, false);
     amigo.sync(&name).unwrap();
     (dono, amigo, name)
+}
+
+const CFG: &str = "BepInEx/config/jogo.cfg";
+
+fn cfg(pc: &Pc, profile: &str) -> String {
+    fs::read_to_string(pc.open(profile).dir.join(CFG)).unwrap_or_default()
+}
+
+fn write_cfg(pc: &Pc, profile: &str, text: &str) {
+    let path = pc.open(profile).dir.join(CFG);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+/// Como a tela faz para um convidado: grava aqui e avisa o dono.
+fn member_set(member: &Pc, profile: &str, key: &str, value: &str) -> anyhow::Result<()> {
+    let text = config::put(&cfg(member, profile), "Geral", key, value);
+    let setting = Setting {
+        path: CFG.into(),
+        section: "Geral".into(),
+        key: key.into(),
+        value: value.into(),
+    };
+    member.node.change_settings("REPO", profile, vec![setting])?;
+    write_cfg(member, profile, &text);
+    Ok(())
+}
+
+/// O dono já tem um `.cfg`, e o convidado já o recebeu.
+fn with_config(server: &TestServer, root: &Path) -> (Pc, Pc, String) {
+    let (dono, amigo, name) = community_pair(server, root);
+    write_cfg(&dono, "Turma", "[Geral]\nVida = 100\nDano = 5\n");
+    assert_eq!(dono.node.publish_changed(&|_| false), []);
+    amigo.pull(&name);
+    (dono, amigo, name)
+}
+
+#[test]
+fn comunitario_a_configuracao_do_convidado_vale_para_o_dono() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo, name) = with_config(&server, tmp.path());
+    member_set(&amigo, &name, "Vida", "500").unwrap();
+    dono.serve();
+    assert_eq!(cfg(&dono, "Turma"), "[Geral]\nVida = 500\nDano = 5\n");
+    amigo.confirmed(&name);
+    assert_eq!(cfg(&amigo, &name), "[Geral]\nVida = 500\nDano = 5\n");
+}
+
+#[test]
+fn comunitario_a_mudanca_pendente_nao_se_perde_quando_o_dono_publica() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo, name) = with_config(&server, tmp.path());
+    member_set(&amigo, &name, "Vida", "500").unwrap();
+    member_set(&amigo, &name, "Vida", "700").unwrap();
+    assert_eq!(amigo.following(&name).pending.len(), 1, "só a última vale");
+    // O dono mexe em outra coisa antes de atender.
+    write_cfg(&dono, "Turma", "[Geral]\nVida = 100\nDano = 9\n");
+    assert_eq!(dono.node.publish_changed(&|_| false), []);
+    amigo.pull(&name);
+    assert_eq!(cfg(&amigo, &name), "[Geral]\nVida = 700\nDano = 9\n");
+}
+
+#[test]
+fn comunitario_o_dono_sem_o_arquivo_recebe_a_opcao() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo, name) = community_pair(&server, tmp.path());
+    // O convidado já abriu o jogo com o mod; o dono ainda não.
+    write_cfg(&amigo, &name, "[Geral]\nVida = 100\nDano = 5\n");
+    member_set(&amigo, &name, "Vida", "500").unwrap();
+    dono.serve();
+    assert_eq!(cfg(&dono, "Turma"), "[Geral]\nVida = 500\n");
+    amigo.confirmed(&name);
+    assert_eq!(cfg(&amigo, &name), "[Geral]\nVida = 500\nDano = 5\n", "o arquivo completo fica");
+}
+
+#[test]
+fn comunitario_sem_convite_nao_muda_configuracao() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo) = owner_and_friend(&server, tmp.path());
+    dono.publish("Turma");
+    let name = amigo.follow(&dono, false);
+    amigo.sync(&name).unwrap().unwrap();
+    assert!(member_set(&amigo, &name, "Vida", "500").is_err());
+}
+
+#[test]
+fn comunitario_pedido_grande_de_mods_cabe_na_caixa() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo, name) = community_pair(&server, tmp.path());
+    let add = (0..60)
+        .map(|n| modlink_core::pack::PackMod {
+            full_name: format!("Autor-ModComNomeComprido{n}"),
+            version: "1.0.0".into(),
+            enabled: true,
+            local: false,
+            description: "d".repeat(250),
+            icon: format!("https://gcdn.thunderstore.io/live/repository/icons/{n:0>60}.png"),
+            dependencies: vec!["BepInEx-BepInExPack-5.4.2100".into(); 3],
+            hash: String::new(),
+        })
+        .collect();
+    amigo.node.change("REPO", &name, add, Vec::new()).unwrap();
+    wait_until("o pedido grande chegar", || {
+        dono.node.changes().iter().map(|c| c.change.add.len()).sum::<usize>() == 60
+    });
 }
 
 impl Pc {

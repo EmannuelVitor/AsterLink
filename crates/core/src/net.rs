@@ -659,6 +659,7 @@ impl Node {
                     mods: pack.mods.len(),
                     community: invited,
                     files: invited && circle.files,
+                    settings: invited,
                     applied: if invited {
                         circle.applied_for(friend)
                     } else {

@@ -16,7 +16,7 @@ use modlink_core::pack::{Pack, PackMod};
 use modlink_core::profile::{self, InstalledMod, Profile};
 use modlink_core::store::{version_key, Page, Query, Want};
 use modlink_core::sync::{Follow, Report};
-use modlink_core::community::{self, Applied, Incoming};
+use modlink_core::community::{self, Applied, Incoming, Setting};
 use modlink_core::{code, config, detect, launch, update};
 use serde::{Deserialize, Serialize};
 use std::os::windows::process::CommandExt;
@@ -868,22 +868,45 @@ pub struct Change {
 }
 
 /// Grava uma configuração. `edit` recebe o texto aberto e devolve o novo.
+/// `settings`: as opções mudadas, que num comunitário vão para o dono.
+#[allow(clippy::too_many_arguments)]
 fn save_config(
     state: &AppState,
     game: &str,
     profile: &str,
     path: &str,
     before: &str,
+    settings: Option<Vec<Setting>>,
     edit: impl FnOnce() -> anyhow::Result<String>,
 ) -> anyhow::Result<()> {
     let _lock = state.writing.lock().unwrap();
     let (catalog, opened) = open_profile(state, game, profile)?;
-    ensure_editable(&opened)?;
+    // Convidado de um comunitário muda opções, uma a uma; o resto de um perfil
+    // seguido só se olha.
+    let guest = Follow::load(&opened).filter(|f| f.community);
+    match &guest {
+        None => ensure_editable(&opened)?,
+        Some(follow) => {
+            let Some(settings) = &settings else {
+                bail!("no modpack de outra pessoa, mude pelas opções, não como texto");
+            };
+            if !follow.settings {
+                bail!("{} precisa atualizar o AsterLink para receber configurações", follow.owner_name);
+            }
+            if !settings.iter().all(Setting::valid) {
+                bail!("essa configuração não pode ir para o modpack");
+            }
+        }
+    }
     // O jogo grava por cima das configurações quando fecha.
     if detect::running(&supported(&catalog, game)?.exe_names) {
         bail!("feche o jogo antes de salvar");
     }
-    config::write(&opened, path, before, &edit()?)
+    config::write(&opened, path, before, &edit()?)?;
+    if let (Some(_), Some(settings)) = (guest, settings) {
+        state.network()?.change_settings(game, profile, settings)?;
+    }
+    Ok(())
 }
 
 #[tauri::command(async)]
@@ -895,7 +918,16 @@ pub fn config_save_values(
     before: String,
     changes: Vec<Change>,
 ) -> Reply<()> {
-    save_config(&state, &game, &profile, &path, &before, || {
+    let settings = changes
+        .iter()
+        .map(|c| Setting {
+            path: path.clone(),
+            section: c.section.clone(),
+            key: c.key.clone(),
+            value: c.value.clone(),
+        })
+        .collect();
+    save_config(&state, &game, &profile, &path, &before, Some(settings), || {
         changes
             .iter()
             .try_fold(before.clone(), |content, c| config::set(&content, &c.section, &c.key, &c.value))
@@ -912,7 +944,7 @@ pub fn config_save_text(
     before: String,
     content: String,
 ) -> Reply<()> {
-    save_config(&state, &game, &profile, &path, &before, || Ok(content)).map_err(text)
+    save_config(&state, &game, &profile, &path, &before, None, || Ok(content)).map_err(text)
 }
 
 #[derive(Serialize)]
@@ -1045,6 +1077,8 @@ pub struct FollowView {
     pending: usize,
     /// Como convidado, posso mandar `.zip`.
     files: bool,
+    /// Como convidado, posso mudar as configurações.
+    settings: bool,
 }
 
 #[derive(Serialize)]
@@ -1079,6 +1113,7 @@ pub fn profile_info(state: State<AppState>, game: String, profile: String) -> Re
         community: f.community,
         pending: f.pending.len(),
         files: f.community && f.files,
+        settings: f.community && f.settings,
     });
     Ok(ProfileInfo {
         shared: node.is_some_and(|n| n.is_shared(&game, &profile)),

@@ -1,6 +1,7 @@
 //! Deixar um perfil igual ao modpack de um amigo.
 
 use crate::community::Change;
+use crate::config;
 use crate::manager::{self, InstallEnv};
 use crate::pack::{Pack, PackMod};
 use crate::paths::join;
@@ -48,6 +49,8 @@ pub struct Follow {
     /// Como convidado, posso mandar `.zip` ao dono.
     #[serde(default)]
     pub files: bool,
+    /// O dono aceita que eu mude opções dos `.cfg`.
+    pub settings: bool,
 }
 
 impl Follow {
@@ -185,6 +188,14 @@ pub fn apply(
         };
         let bytes = file.bytes()?;
         if fs::read(&target).is_ok_and(|current| current == bytes) {
+            continue;
+        }
+        // Num comunitário o dono pode ter só a opção que o convidado mudou: o
+        // arquivo completo daqui já diz o mesmo e fica.
+        if follow.community
+            && file.path.to_lowercase().ends_with(".cfg")
+            && fs::read_to_string(&target).is_ok_and(|current| config::covers(&current, &bytes))
+        {
             continue;
         }
         if let Some(parent) = target.parent() {

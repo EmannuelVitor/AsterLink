@@ -49,7 +49,7 @@ O perfil seguido fica igual ao do dono: mods, versões, ligado ou desligado e co
 
 ### Modpack comunitário
 
-Para um modpack que o grupo monta junto, o dono abre a aba **Perfil** do jogo, clica em **Convidar amigos** e marca quem pode mexer. O mesmo convite está em **Seus modpacks**, no botão **Mais**. O convidado clica em **Seguir**, em **Seus modpacks** ou em **Modpacks dos amigos**, se ainda não seguia, e passa a poder pôr, tirar e trocar a versão dos mods. Ligar e desligar mod e editar configurações continuam só com o dono.
+Para um modpack que o grupo monta junto, o dono abre a aba **Perfil** do jogo, clica em **Convidar amigos** e marca quem pode mexer. O mesmo convite está em **Seus modpacks**, no botão **Mais**. O convidado clica em **Seguir**, em **Seus modpacks** ou em **Modpacks dos amigos**, se ainda não seguia, e passa a poder pôr, tirar e trocar a versão dos mods e mudar as configurações deles. Ligar e desligar mod continua só com o dono. Nas configurações, o convidado muda as opções dos arquivos `.cfg` (a edição como texto é só do dono), e de cada opção vale a última escolha. Para isso o dono precisa da versão 1.5.0 ou mais nova.
 
 Para os convidados também instalarem mods de um `.zip`, o dono marca **Aceitar .zip dos convidados** no convite. Vem desligado, porque são programas que vão rodar no PC dele. O arquivo vai do PC de quem pôs para o do dono, então os dois precisam estar com o app aberto. Os outros convidados só recebem o arquivo se marcaram que confiam nos arquivos do dono ao seguir.
 

@@ -44,6 +44,10 @@ impl PackFile {
     pub fn bytes(&self) -> Result<Vec<u8>> {
         Ok(BASE64.decode(&self.data)?)
     }
+
+    pub(crate) fn set_bytes(&mut self, bytes: &[u8]) {
+        self.data = BASE64.encode(bytes);
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
