@@ -152,6 +152,9 @@ pub struct Wrap {
     /// O dono aceita que ele mude opções dos `.cfg` (quem é mais antigo não manda).
     #[serde(default)]
     pub settings: bool,
+    /// O dono aceita que ele ligue e desligue mods (idem).
+    #[serde(default)]
+    pub toggles: bool,
 }
 
 /// O que um amigo pede ao outro.

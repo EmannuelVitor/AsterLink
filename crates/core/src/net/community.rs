@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::chat::Content;
-use crate::community::{self as rules, Change, Circle, Incoming, Setting};
+use crate::community::{self as rules, Change, Circle, Incoming, Setting, Toggle};
 use crate::link::sha256;
 use crate::pack::PackMod;
 use std::collections::BTreeMap;
@@ -107,6 +107,10 @@ impl Node {
         }
         if follow.settings != wrap.settings {
             follow.settings = wrap.settings;
+            changed = true;
+        }
+        if follow.toggles != wrap.toggles {
+            follow.toggles = wrap.toggles;
             changed = true;
         }
         let has_file = |c: &Change| c.add.iter().any(|m| m.local);
@@ -213,6 +217,44 @@ impl Node {
         }
         follow.pending.retain(|c| !c.is_empty());
         follow.pending.extend(rules::split_settings(&follow.slot, settings));
+        follow.save(&profile)?;
+        if self.send_changes(&mut follow) {
+            follow.save(&profile)?;
+        }
+        Ok(())
+    }
+
+    /// Do lado do convidado: mods que ele ligou ou desligou. Quem chama já mudou
+    /// o perfil daqui.
+    pub fn change_enabled(
+        &self,
+        game_id: &str,
+        local_profile: &str,
+        toggles: Vec<Toggle>,
+    ) -> Result<()> {
+        let profile = Profile::open(&self.inner.data, game_id, local_profile)?;
+        let mut follow =
+            Follow::load(&profile).ok_or_else(|| anyhow!("este perfil não segue ninguém"))?;
+        if !follow.community {
+            bail!("só quem foi convidado pode mexer neste modpack");
+        }
+        if !follow.toggles {
+            bail!("{} precisa atualizar o AsterLink para você ligar e desligar mods", follow.owner_name);
+        }
+        if toggles.is_empty() {
+            return Ok(());
+        }
+        // De cada mod, só a última escolha fica esperando.
+        for change in follow.pending.iter_mut() {
+            change.toggles.retain(|old| !toggles.iter().any(|new| new.full_name == old.full_name));
+        }
+        follow.pending.retain(|c| !c.is_empty());
+        for change in rules::split_toggles(&follow.slot, toggles) {
+            if !change.valid() {
+                bail!("essa mudança não pode ir para o modpack");
+            }
+            follow.pending.push(change);
+        }
         follow.save(&profile)?;
         if self.send_changes(&mut follow) {
             follow.save(&profile)?;
@@ -376,6 +418,8 @@ impl Inner {
             if older.from == from && older.change.slot == change.slot {
                 let newer = &change.configs;
                 older.change.configs.retain(|old| !newer.iter().any(|new| new.same(old)));
+                let chosen = &change.toggles;
+                older.change.toggles.retain(|old| !chosen.iter().any(|new| new.full_name == old.full_name));
                 older.change.drop_files(|name| {
                     change.add.iter().any(|m| m.full_name == name)
                         || change.remove.iter().any(|n| n == name)

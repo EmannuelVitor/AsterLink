@@ -31,6 +31,7 @@ async function refreshParty() {
   const chip = document.getElementById("party");
   chip.hidden = !screen.party && !invite;
   chip.textContent = screen.party ? `Party · ${screen.game_name}` : invite ? `Convite de ${invite.host_name}` : "";
+  chip.title = chip.textContent;
   if (before && !before.hosting && !screen.party) {
     codeDraft = "";
     toast("A party acabou.");
@@ -38,6 +39,7 @@ async function refreshParty() {
   if (partyBody?.isConnected) drawParty();
   if (invite && !seenInvites.has(invite.party)) {
     seenInvites.add(invite.party);
+    station.play('message');
     windowsNotice(invite.host_name, `Chamou você para jogar ${invite.game_name}.`);
     // Sem passar por cima do que a pessoa está fazendo.
     if (!closeModal && !app.busy) openParty();

@@ -50,7 +50,11 @@ pub struct Follow {
     #[serde(default)]
     pub files: bool,
     /// O dono aceita que eu mude opções dos `.cfg`.
+    #[serde(default)]
     pub settings: bool,
+    /// O dono aceita que eu ligue e desligue mods.
+    #[serde(default)]
+    pub toggles: bool,
 }
 
 impl Follow {
@@ -270,4 +274,17 @@ fn install_local(
     }
     manager::install_local(env, profile, zip)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn follow_gravado_por_versao_antiga_continua_seguindo() {
+        // Só o que a primeira versão gravava: o resto chegou depois.
+        let old = r#"{"owner":"a","owner_name":"Ana","profile":"Turma"}"#;
+        let follow: Follow = serde_json::from_str(old).expect("o perfil deixaria de seguir");
+        assert!(!follow.community && !follow.settings);
+    }
 }

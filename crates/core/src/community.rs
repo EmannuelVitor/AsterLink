@@ -1,4 +1,5 @@
-//! Modpack comunitário: amigos convidados põem e tiram mods e mudam opções.
+//! Modpack comunitário: amigos convidados põem, tiram, ligam e desligam mods e
+//! mudam opções.
 //!
 //! O modpack continua sendo do dono, e só o PC dele publica. Quem foi
 //! convidado muda o próprio perfil e manda o pedido; o PC do dono aplica e
@@ -43,8 +44,16 @@ pub struct Change {
     pub add: Vec<PackMod>,
     pub remove: Vec<String>,
     pub configs: Vec<Setting>,
+    pub toggles: Vec<Toggle>,
     /// Quando foi mandado por último; 0 = ainda não saiu.
     pub sent_ms: u64,
+}
+
+/// Um mod que o convidado ligou ou desligou.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Toggle {
+    pub full_name: String,
+    pub enabled: bool,
 }
 
 /// Uma opção de um `.cfg` que o convidado mudou.
@@ -87,7 +96,7 @@ impl Change {
         let version = |v: &str| {
             !v.is_empty() && v.len() <= 32 && v.chars().all(|c| c.is_ascii_digit() || c == '.')
         };
-        let size = self.add.len() + self.remove.len() + self.configs.len();
+        let size = self.add.len() + self.remove.len() + self.configs.len() + self.toggles.len();
         hex(&self.id)
             && hex(&self.slot)
             && (1..=MAX_CHANGE).contains(&size)
@@ -104,6 +113,7 @@ impl Change {
             })
             && self.remove.iter().all(|name| is_package_name(name))
             && self.configs.iter().all(Setting::valid)
+            && self.toggles.iter().all(|t| is_package_name(&t.full_name))
     }
 
     /// Tira os `.zip` escolhidos. O que vem da Thunderstore fica.
@@ -112,7 +122,10 @@ impl Change {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.add.is_empty() && self.remove.is_empty() && self.configs.is_empty()
+        self.add.is_empty()
+            && self.remove.is_empty()
+            && self.configs.is_empty()
+            && self.toggles.is_empty()
     }
 
     pub(crate) fn due(&self, now_ms: u64) -> bool {
@@ -164,8 +177,9 @@ impl Circle {
         if self.members.is_empty() && self.applied.is_empty() {
             return String::new();
         }
-        // O ":cfg" faz publicar de novo o que saiu antes de dar para mudar opções.
-        format!("{}:cfg", sha256(&serde_json::to_vec(self).unwrap_or_default()))
+        // O sufixo faz publicar de novo o que saiu antes de o convidado poder
+        // ligar e desligar mods.
+        format!("{}:toggle", sha256(&serde_json::to_vec(self).unwrap_or_default()))
     }
 
     pub fn applied_for(&self, friend: &str) -> Vec<String> {
@@ -230,14 +244,35 @@ pub(crate) fn split_settings(slot: &str, settings: Vec<Setting>) -> Vec<Change> 
     changes
 }
 
+pub(crate) fn split_toggles(slot: &str, toggles: Vec<Toggle>) -> Vec<Change> {
+    let part = |toggles: &[Toggle]| Change {
+        id: hex_encode(&random_bytes::<16>()),
+        slot: slot.into(),
+        toggles: toggles.to_vec(),
+        ..Change::default()
+    };
+    toggles.chunks(MAX_CHANGE).map(part).collect()
+}
+
 /// O modpack do dono com os pedidos que ele ainda não respondeu.
 pub(crate) fn overlay(pack: &mut Pack, pending: &[Change]) {
     for change in pending {
         pack.mods.retain(|m| !change.remove.contains(&m.full_name));
         for wanted in &change.add {
             match pack.mods.iter_mut().find(|m| m.full_name == wanted.full_name) {
-                Some(have) => *have = wanted.clone(),
+                // Trocar a versão não religa o que estava desligado.
+                Some(have) => {
+                    *have = PackMod {
+                        enabled: have.enabled,
+                        ..wanted.clone()
+                    }
+                }
                 None => pack.mods.push(wanted.clone()),
+            }
+        }
+        for toggle in &change.toggles {
+            if let Some(have) = pack.mods.iter_mut().find(|m| m.full_name == toggle.full_name) {
+                have.enabled = toggle.enabled;
             }
         }
         for setting in &change.configs {
@@ -291,6 +326,9 @@ pub struct Applied {
     pub missing: Vec<String>,
     /// Opções mudadas, como "arquivo: opção".
     pub settings: Vec<String>,
+    /// Mods religados e desligados.
+    pub enabled: Vec<String>,
+    pub disabled: Vec<String>,
 }
 
 fn write_setting(profile: &Profile, setting: &Setting) -> Result<()> {
@@ -363,6 +401,19 @@ pub fn apply(
             }
             None => applied.missing.push(asked.full_name.clone()),
         }
+    }
+    for toggle in &change.toggles {
+        let now = profile.find(&toggle.full_name).map(|m| m.enabled);
+        if now.is_none_or(|on| on == toggle.enabled) {
+            continue;
+        }
+        manager::set_enabled(profile, &toggle.full_name, toggle.enabled)?;
+        let list = if toggle.enabled {
+            &mut applied.enabled
+        } else {
+            &mut applied.disabled
+        };
+        list.push(toggle.full_name.clone());
     }
     // Depois dos mods, que podem trazer os próprios arquivos.
     for setting in &change.configs {
@@ -456,6 +507,19 @@ mod tests {
         }
         only.configs = vec![setting("Vida", &"9".repeat(4001))];
         assert!(!only.valid(), "valor grande demais");
+    }
+
+    #[test]
+    fn ligar_e_desligar_de_fora_so_aceita_nome_de_pacote() {
+        let mut only = change();
+        only.add.clear();
+        only.toggles = vec![Toggle {
+            full_name: "A-Um".into(),
+            enabled: false,
+        }];
+        assert!(only.valid());
+        only.toggles[0].full_name = "..\\A-Um".into();
+        assert!(!only.valid(), "nome com caminho");
     }
 
     #[test]

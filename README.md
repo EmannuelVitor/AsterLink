@@ -13,7 +13,7 @@ Os jogos instalados pela Steam aparecem sozinhos.
 1. Escolha o jogo, abra **Buscar mods** e clique em **Instalar**.
 2. Clique em **Jogar**. O jogo abre pela Steam, com os mods do perfil.
 
-A aba **Seus modpacks** junta os perfis de todos os jogos, para abrir ou renomear.
+A aba **Modpacks** junta os perfis de todos os jogos, para abrir, jogar ou renomear. **Ctrl + P** busca um jogo, modpack, amigo ou ação.
 
 Controles: setas ou direcional, Enter ou A, Esc ou B, Q/E ou LB/RB para trocar de aba, F11 para tela cheia. Para digitar, use o teclado.
 
@@ -28,9 +28,9 @@ Siga o guia [Crie o seu servidor de amigos (PDF)](docs/guia/ASTERLINK-servidor-p
 ### Em cada PC
 
 1. Instale o app.
-2. Em **Ajustes → Perfil e conexão**, cole o endereço, com a chave no fim, em **Endereço do servidor** e salve.
+2. Em **Ajustes → Conexão e avisos**, cole o endereço, com a chave no fim, em **Endereço do servidor** e salve.
 3. Em **Amigos**, um manda o seu código (`XXXX-XXXX-XXXX`) e o outro clica em **Adicionar amigo** e cola. Quem recebe o pedido aceita depois de conferir que o número de 6 dígitos é igual nos dois PCs. O pedido chega mesmo que a pessoa abra o app depois.
-4. Quem tem o modpack liga **Perfil → Compartilhar com amigos**.
+4. Quem tem o modpack abre o jogo, vai em **Gerenciar perfis** e liga **Compartilhar com amigos**.
 5. Os outros abrem **Modpacks dos amigos** e clicam em **Seguir**.
 
 Quem compartilha com o jogo aberto envia a última versão estável: a cópia guardada com o jogo fechado, inclusive ao clicar em **Jogar**. O que mudar durante a partida vai quando o jogo fechar.
@@ -41,15 +41,16 @@ O perfil seguido fica igual ao do dono: mods, versões, ligado ou desligado e co
 
 ### Modpacks e mods
 
-- Em **Seus modpacks** dá para criar um modpack, abrir, renomear, duplicar e apagar. O menu ao lado mostra só os de um jogo, ou só os comunitários, com os convites que você ainda não seguiu.
+- Em **Modpacks** dá para criar um modpack, importar um código, abrir, jogar, renomear, duplicar e apagar. Dá para filtrar por jogo ou ver só os comunitários, e os convites que você ainda não seguiu aparecem ali.
 - **Exportar código** gera um código do r2modman, para quem não usa o AsterLink. A lista de mods e as configurações ficam no servidor da Thunderstore, e quem tiver o código baixa. Mods instalados de um `.zip` não vão junto.
 - Em **Meus mods** há busca, e **Versão** instala uma versão anterior de um mod. Ela fica presa: **Atualizar tudo** não mexe nela.
 - **Configurações dos mods** edita os arquivos do BepInEx, criados na primeira vez que o jogo abre com os mods. Salve com o jogo fechado.
-- **Buscar mods** filtra por categoria.
+- **Buscar mods** filtra por categoria, e **Meus mods** filtra os ativos, os inativos e os que têm atualização.
+- Ao desligar um mod de que outros dependem, o app pede confirmação. Em **Meus mods**, um mod ligado com uma dependência desligada ou faltando aparece com aviso e um botão para ligar ou instalar.
 
 ### Modpack comunitário
 
-Para um modpack que o grupo monta junto, o dono abre a aba **Perfil** do jogo, clica em **Convidar amigos** e marca quem pode mexer. O mesmo convite está em **Seus modpacks**, no botão **Mais**. O convidado clica em **Seguir**, em **Seus modpacks** ou em **Modpacks dos amigos**, se ainda não seguia, e passa a poder pôr, tirar e trocar a versão dos mods e mudar as configurações deles. Ligar e desligar mod continua só com o dono. Nas configurações, o convidado muda as opções dos arquivos `.cfg` (a edição como texto é só do dono), e de cada opção vale a última escolha. Para isso o dono precisa da versão 1.5.0 ou mais nova.
+Para um modpack que o grupo monta junto, o dono abre **Gerenciar perfis** na tela do jogo, clica em **Convidar amigos** e marca quem pode mexer. O mesmo convite está em **Modpacks**, no botão **⋯**. O convidado clica em **Seguir modpack**, em **Modpacks**, ou em **Seguir** em **Modpacks dos amigos**, se ainda não seguia, e passa a poder pôr, tirar, trocar a versão, ligar e desligar mods e mudar as configurações deles. Nas configurações, o convidado muda as opções dos arquivos `.cfg` (a edição como texto é só do dono), e de cada opção vale a última escolha. Para ligar e desligar, o dono e o convidado precisam da versão 1.6.0 ou mais nova; para mudar configurações, o dono precisa da 1.5.0 ou mais nova.
 
 Para os convidados também instalarem mods de um `.zip`, o dono marca **Aceitar .zip dos convidados** no convite. Vem desligado, porque são programas que vão rodar no PC dele. O arquivo vai do PC de quem pôs para o do dono, então os dois precisam estar com o app aberto. Os outros convidados só recebem o arquivo se marcaram que confiam nos arquivos do dono ao seguir.
 
@@ -88,7 +89,7 @@ Os GIFs vêm do Klipy. Dá para marcar favoritos e separar em categorias, guarda
 
 ### Perfil
 
-Em **Ajustes → Perfil e conexão** você escolhe uma foto sua, a cor do cartão, uma frase e o jogo favorito. Os amigos veem na aba **Amigos**; sem foto, aparece a primeira letra do nome.
+Em **Ajustes → Conexão e avisos** você escolhe uma foto sua, a cor do cartão, uma frase e o jogo favorito. Os amigos veem na aba **Amigos**; sem foto, aparece a primeira letra do nome.
 
 O perfil vai **só direto** de um PC ao outro, nunca pelo servidor. Por isso os dois precisam estar com o app aberto ao mesmo tempo para ele chegar. Depois fica guardado no PC do amigo. Se a sua rede não deixar a ligação direta, o amigo vê só a letra.
 

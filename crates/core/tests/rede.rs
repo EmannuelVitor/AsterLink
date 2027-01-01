@@ -4,7 +4,7 @@
 use anyhow::{bail, Result};
 use modlink_core::card::Card;
 use modlink_core::catalog::Catalog;
-use modlink_core::community::{self, Setting};
+use modlink_core::community::{self, Setting, Toggle};
 use modlink_core::config;
 use modlink_core::chat::{Content, Gif, Suggestion};
 use modlink_core::http::Fetch;
@@ -1841,6 +1841,77 @@ fn comunitario_o_pedido_sem_resposta_continua_no_perfil_de_quem_pediu() {
     assert_eq!(amigo.following(&name).pending.len(), 1);
 }
 
+/// Como a tela faz para um convidado: liga ou desliga aqui e avisa o dono.
+fn member_toggle(member: &Pc, profile: &str, name: &str, on: bool) -> anyhow::Result<()> {
+    manager::set_enabled(&mut member.open(profile), name, on)?;
+    let toggle = Toggle {
+        full_name: name.into(),
+        enabled: on,
+    };
+    member.node.change_enabled("REPO", profile, vec![toggle])
+}
+
+fn is_on(pc: &Pc, profile: &str, name: &str) -> Option<bool> {
+    pc.open(profile).find(name).map(|m| m.enabled)
+}
+
+#[test]
+fn comunitario_o_convidado_liga_e_desliga_mods() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo, name) = community_pair(&server, tmp.path());
+
+    member_toggle(&amigo, &name, "A-Um", false).unwrap();
+    dono.serve();
+    assert_eq!(is_on(&dono, "Turma", "A-Um"), Some(false));
+    assert_eq!(dono.dll("Turma", "A-Um"), None, "o jogo não carrega o desligado");
+    amigo.confirmed(&name);
+    assert_eq!(is_on(&amigo, &name, "A-Um"), Some(false));
+
+    member_toggle(&amigo, &name, "A-Um", true).unwrap();
+    dono.serve();
+    assert_eq!(is_on(&dono, "Turma", "A-Um"), Some(true));
+    amigo.confirmed(&name);
+    assert_eq!(amigo.dll(&name, "A-Um").as_deref(), Some("A-Um 1.0.0"));
+}
+
+#[test]
+fn comunitario_o_desligado_nao_volta_enquanto_o_dono_nao_responde() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo, name) = community_pair(&server, tmp.path());
+    member_toggle(&amigo, &name, "A-Um", false).unwrap();
+    member_toggle(&amigo, &name, "A-Um", true).unwrap();
+    member_toggle(&amigo, &name, "A-Um", false).unwrap();
+    assert_eq!(amigo.following(&name).pending.len(), 1, "só a última escolha vale");
+
+    // O dono mexe em outra coisa antes de atender.
+    dono.install("Turma", "C-Tres", "1.0.0");
+    assert_eq!(dono.node.publish_changed(&|_| false), []);
+    amigo.pull(&name);
+    assert_eq!(is_on(&amigo, &name, "A-Um"), Some(false));
+}
+
+#[test]
+fn comunitario_trocar_a_versao_nao_religa_o_mod_desligado() {
+    let server = TestServer::start(0).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dono, amigo, name) = community_pair(&server, tmp.path());
+    amigo.member_install(&name, "B-Dois", "1.0.0");
+    member_toggle(&amigo, &name, "B-Dois", false).unwrap();
+    amigo.member_install(&name, "B-Dois", "2.0.0");
+
+    dono.install("Turma", "C-Tres", "1.0.0");
+    assert_eq!(dono.node.publish_changed(&|_| false), []);
+    amigo.pull(&name);
+    assert_eq!(is_on(&amigo, &name, "B-Dois"), Some(false));
+
+    wait_until("os três pedidos chegarem", || dono.node.changes().len() == 3);
+    dono.serve();
+    assert_eq!(is_on(&dono, "Turma", "B-Dois"), Some(false));
+    assert_eq!(dono.open("Turma").find("B-Dois").unwrap().version, "2.0.0");
+}
+
 #[test]
 fn comunitario_so_quem_foi_convidado_mexe() {
     let server = TestServer::start(0).unwrap();
@@ -1855,6 +1926,7 @@ fn comunitario_so_quem_foi_convidado_mexe() {
         .node
         .change("REPO", &name, Vec::new(), vec!["A-Um".into()]);
     assert!(refused.is_err());
+    assert!(member_toggle(&amigo, &name, "A-Um", false).is_err());
 }
 
 #[test]

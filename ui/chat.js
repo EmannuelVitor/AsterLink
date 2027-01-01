@@ -13,7 +13,7 @@ let dockPeek = false;
 
 const dock = () => document.getElementById("chatdock");
 const gifsHidden = () => localStorage.getItem("asterlink.gifs") === "off";
-const dockFolded = () => localStorage.getItem("asterlink.dock") === "min";
+const dockFolded = () => localStorage.getItem("asterlink.dock") !== "open";
 
 const clockTime = (ms) => new Date(ms).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
 const shortDate = (ms) => new Date(ms).toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" });
@@ -251,7 +251,7 @@ async function installSuggestion(game, fullName) {
   // Modpack que segue alguém não aceita mudança.
   const followed = new Set(packs.filter((p) => p.game === game.id && !p.open).map((p) => p.profile));
   const mine = names.filter((name) => !followed.has(name));
-  if (!mine.length) return toast("Você só tem modpacks que seguem amigos. Crie um seu em Seus modpacks.", true);
+  if (!mine.length) return toast("Você só tem modpacks que seguem amigos. Crie um seu em Modpacks.", true);
   const last = localStorage.getItem(`profile:${game.id}`);
   const select = el("select", { class: "input", "aria-label": "Modpack", "data-key": "sug-profile" }, mine.map((name) => el("option", { value: name, selected: name === last }, name)));
   modal(`Instalar ${fullName}`, el("label", { class: "field" }, el("span", { class: "muted small" }, `Em qual modpack de ${game.name}?`), select), (close) => [
@@ -328,8 +328,10 @@ async function loadChat() {
   }
   const friend = app.net.friends.find((f) => f.id === open.id);
   if (friend) {
+    const unread=friend.unread;
     friend.unread = 0;
     friend.last = screen.messages.at(-1) ?? null;
+    if(unread && app.view==="friends")friendsLive();
   }
   unreadSeen.set(open.id, 0);
   open.notice.textContent = !screen.ready
@@ -809,7 +811,7 @@ function chatNews() {
     const showing = chatOpen?.id === friend.id && !away();
     if (app.networkReady && friend.unread > before) {
       windowsNotice(friend.name, friend.last?.text || "GIF");
-      if (!showing) toast(`Nova mensagem de ${friend.name}.`);
+      if (!showing){station.play('message');toast(`Nova mensagem de ${friend.name}.`)}
     }
     unreadSeen.set(friend.id, friend.unread);
   }

@@ -13,10 +13,10 @@ use modlink_core::manager::{self, Outcome, Recipe};
 use modlink_core::card::Card;
 use modlink_core::net::{FriendRequest, FriendView, PackInfo, Probe, Status, MAX_FRIENDS, MAX_PARTY};
 use modlink_core::pack::{Pack, PackMod};
-use modlink_core::profile::{self, InstalledMod, Profile};
+use modlink_core::profile::{self, broken_dependencies, Broken, InstalledMod, Profile};
 use modlink_core::store::{version_key, Page, Query, Want};
 use modlink_core::sync::{Follow, Report};
-use modlink_core::community::{self, Applied, Incoming, Setting};
+use modlink_core::community::{self, Applied, Incoming, Setting, Toggle};
 use modlink_core::{code, config, detect, launch, update};
 use serde::{Deserialize, Serialize};
 use std::os::windows::process::CommandExt;
@@ -307,7 +307,7 @@ pub fn rename_profile(state: State<AppState>, game: String, name: String, to: St
     Ok(renamed)
 }
 
-/// Um modpack deste PC, para a aba "Seus modpacks".
+/// Um modpack deste PC, para a aba "Modpacks".
 #[derive(Serialize)]
 pub struct Modpack {
     game: String,
@@ -512,6 +512,9 @@ pub struct InstalledView {
     info: InstalledMod,
     /// Versão mais nova, se já temos a lista carregada e há uma.
     update: Option<String>,
+    /// Dependências que faltam ou estão desligadas.
+    #[serde(flatten)]
+    broken: Broken,
 }
 
 #[tauri::command(async)]
@@ -522,9 +525,10 @@ pub fn installed(state: State<AppState>, game: String, profile: String) -> Reply
         .ok()
         .filter(|_| profile.mods.iter().any(|m| !m.local))
         .and_then(|g| state.index(g, false).ok());
-    Ok(profile
-        .mods
-        .into_iter()
+    let mods = &profile.mods;
+    Ok(mods
+        .iter()
+        .cloned()
         .map(|info| {
             let update = index
                 .as_ref()
@@ -532,7 +536,8 @@ pub fn installed(state: State<AppState>, game: String, profile: String) -> Reply
                 .and_then(|i| i.get(&info.full_name)?.latest())
                 .filter(|v| version_key(&v.version_number) > version_key(&info.version))
                 .map(|v| v.version_number.clone());
-            InstalledView { info, update }
+            let broken = broken_dependencies(mods, &info);
+            InstalledView { info, update, broken }
         })
         .collect())
 }
@@ -713,9 +718,31 @@ pub fn set_enabled(
     enabled: bool,
 ) -> Reply<()> {
     let _lock = state.writing.lock().unwrap();
-    let (_, mut profile) = open_profile(&state, &game, &profile).map_err(text)?;
-    ensure_editable(&profile).map_err(text)?;
-    manager::set_enabled(&mut profile, &full_name, enabled).map_err(text)
+    let (_, mut opened) = open_profile(&state, &game, &profile).map_err(text)?;
+    ensure_mods_editable(&opened).map_err(text)?;
+    let guest = Follow::load(&opened).filter(|f| f.community);
+    if let Some(follow) = guest.as_ref().filter(|f| !f.toggles) {
+        return Err(format!(
+            "{} precisa atualizar o AsterLink para você ligar e desligar mods",
+            follow.owner_name
+        ));
+    }
+    manager::set_enabled(&mut opened, &full_name, enabled).map_err(text)?;
+    if guest.is_some() {
+        let toggle = Toggle {
+            full_name: full_name.clone(),
+            enabled,
+        };
+        let told = state
+            .network()
+            .and_then(|n| n.change_enabled(&game, &profile, vec![toggle]));
+        if let Err(error) = told {
+            // Sem pedido, o daqui volta a ser igual ao do dono.
+            manager::set_enabled(&mut opened, &full_name, !enabled).map_err(text)?;
+            return Err(text(error));
+        }
+    }
+    Ok(())
 }
 
 /// Abre o jogo pela Steam no perfil pedido. `extra` vai depois dos argumentos
@@ -1079,6 +1106,8 @@ pub struct FollowView {
     files: bool,
     /// Como convidado, posso mudar as configurações.
     settings: bool,
+    /// Como convidado, posso ligar e desligar mods.
+    toggles: bool,
 }
 
 #[derive(Serialize)]
@@ -1114,6 +1143,7 @@ pub fn profile_info(state: State<AppState>, game: String, profile: String) -> Re
         pending: f.pending.len(),
         files: f.community && f.files,
         settings: f.community && f.settings,
+        toggles: f.community && f.toggles,
     });
     Ok(ProfileInfo {
         shared: node.is_some_and(|n| n.is_shared(&game, &profile)),

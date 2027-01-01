@@ -660,6 +660,7 @@ impl Node {
                     community: invited,
                     files: invited && circle.files,
                     settings: invited,
+                    toggles: invited,
                     applied: if invited {
                         circle.applied_for(friend)
                     } else {

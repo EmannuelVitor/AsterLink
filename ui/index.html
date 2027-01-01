@@ -6,6 +6,10 @@
   <title>ASTERLINK · Rosa Astral</title>
   <link rel="icon" href="asterlink.svg">
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="library.css">
+  <link rel="stylesheet" href="launcher.css">
+  <link rel="stylesheet" href="desktop.css">
+  <link rel="stylesheet" href="motion.css">
 </head>
 <body>
   <div id="backdrop" aria-hidden="true"></div>
@@ -13,8 +17,8 @@
     <button type="button" class="brand"><img src="asterlink.svg" alt=""><span>ASTERLINK</span></button>
     <nav aria-label="Navegação principal">
       <kbd class="pad-only">LB</kbd>
-      <button data-view="packs" class="nav" type="button">Seus modpacks</button>
       <button data-view="games" class="nav" type="button">Biblioteca</button>
+      <button data-view="packs" class="nav" type="button">Modpacks</button>
       <button data-view="friends" class="nav" type="button">Amigos <span id="badge" class="badge" hidden></span></button>
       <button data-view="settings" class="nav" type="button">Ajustes</button>
       <button data-view="me" class="nav" type="button">Perfil</button>
@@ -23,8 +27,9 @@
     <div class="status">
       <button id="update" type="button" hidden></button>
       <button id="party" type="button" hidden></button>
-      <span id="netstate"></span>
+      <button id="netstate" type="button"></button>
       <span id="clock"></span>
+      <button id="jump" type="button" class="round" data-icon="search" title="Busca rápida (Ctrl + P)" aria-label="Busca rápida" aria-keyshortcuts="Control+p" aria-haspopup="dialog"></button>
       <button id="audio-switch" class="round" type="button" aria-label="Efeitos sonoros"></button>
       <button id="fullscreen" class="round" type="button" title="Tela cheia (F11)" aria-label="Tela cheia" data-icon="screen"></button>
     </div>
@@ -32,13 +37,14 @@
   <main id="main"></main>
   <footer id="hints"></footer>
   <div id="progress" hidden>
-    <div class="progress-text"></div>
-    <div class="progress-track"><div class="progress-fill"></div></div>
+    <div class="progress-text" role="status" aria-atomic="true"></div>
+    <div class="progress-track" role="progressbar" aria-label="Progresso da instalação" aria-valuemin="0" aria-valuemax="100"><div class="progress-fill"></div></div>
   </div>
   <div id="toasts" aria-live="polite"></div>
   <aside id="chatdock" hidden aria-label="Conversas"></aside>
   <div id="modal-root"></div>
 <section id="splash" hidden aria-label="Abertura do ASTERLINK" role="dialog" aria-modal="true">
+  <div class="horizon" aria-hidden="true"></div>
   <div class="cosmos" aria-hidden="true"></div>
   <div class="trails" aria-hidden="true">
     <svg viewBox="0 0 1000 600" fill="none">
@@ -67,6 +73,8 @@
 </section>
 
   <script src="sons.js"></script>
+  <script src="suave.js"></script>
+  <script src="atelier.js"></script>
   <script src="party.js"></script>
   <script src="chat.js"></script>
   <script src="news.js"></script>

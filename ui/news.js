@@ -4,13 +4,25 @@
 
 // Trocar a cada versão: um teste em src-tauri/src/main.rs confere o número.
 const NEWS = {
-  version: "1.5.0",
+  version: "1.6.0",
   groups: [
-    ["Modpack comunitário", [
-      "Quem você convida agora muda as configurações dos mods também, em Meus mods, Configurações dos mods. Vale para todos depois que o app do dono aplica, com o app aberto e o jogo fechado.",
-      "O convidado muda pelos campos. Ligar e desligar mod continua só com o dono.",
-      "Pedir muitos mods de uma vez não fica mais parado sem chegar ao dono.",
-      "O dono e os convidados precisam desta versão.",
+    ["Tela nova", [
+      "Visual refeito, com fonte, fundos e sons novos.",
+      "Ctrl + P abre a busca rápida de jogo, modpack, amigo ou ação.",
+      "Na Biblioteca dá para jogar direto pela capa do jogo.",
+      "As conversas começam recolhidas no canto.",
+    ]],
+    ["Mods e modpacks", [
+      "Modpacks mostra a lista de um lado e os mods do escolhido do outro.",
+      "Importar código agora fica também na aba Modpacks.",
+      "Meus mods filtra os ativos, os inativos e os que têm atualização.",
+        "No modpack comunitário, os convidados agora ligam e desligam mods. O dono e os convidados precisam desta versão.",
+        "Aviso ao desligar um mod de que outros dependem, e em Meus mods quando falta uma dependência ou ela está desligada.",
+    ]],
+    ["Amigos e perfil", [
+      "Amigos separados em Todos, Online e Pedidos, com busca.",
+      "Perfil com avatares prontos, recorte da foto e efeitos de capa. O efeito aparece só no seu PC.",
+      "Em Ajustes dá para escolher o estilo de som e a paralaxe.",
     ]],
   ],
 };

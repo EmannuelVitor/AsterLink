@@ -1,6 +1,7 @@
 //! Perfis: uma pasta por perfil, com os arquivos dos mods e um `mods.json`.
 
 use crate::paths::clean_profile_name;
+use crate::store::split_dependency;
 use crate::sync::Follow;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -30,6 +31,31 @@ pub struct InstalledMod {
     /// A pessoa escolheu uma versão antiga: atualizações não mexem nela.
     #[serde(default)]
     pub held: bool,
+}
+
+/// O que falta para um mod ligado funcionar, pelos nomes.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Broken {
+    /// Não estão no perfil.
+    pub missing: Vec<String>,
+    /// Estão no perfil, desligados.
+    pub disabled: Vec<String>,
+}
+
+/// Olha só o que o mod pede direto: o resto aparece no próprio dependente.
+pub fn broken_dependencies(mods: &[InstalledMod], of: &InstalledMod) -> Broken {
+    let mut broken = Broken::default();
+    if !of.enabled {
+        return broken;
+    }
+    for (name, _) in of.dependencies.iter().filter_map(|d| split_dependency(d)) {
+        match mods.iter().find(|m| m.full_name == name) {
+            None => broken.missing.push(name.to_string()),
+            Some(found) if !found.enabled => broken.disabled.push(name.to_string()),
+            Some(_) => {}
+        }
+    }
+    broken
 }
 
 #[derive(Debug)]
@@ -218,6 +244,27 @@ mod tests {
         // Só as maiúsculas mudam: é a mesma pasta.
         assert_eq!(Profile::rename(data, "REPO", "Sexta", "SEXTA").unwrap(), "SEXTA");
         assert_eq!(list(data, "REPO"), ["SEXTA", "Solo"]);
+    }
+
+    #[test]
+    fn dependencia_faltando_ou_desligada_aparece_no_mod_ligado() {
+        let installed = |name: &str, enabled: bool, deps: &[&str]| InstalledMod {
+            full_name: name.into(),
+            enabled,
+            dependencies: deps.iter().map(|d| d.to_string()).collect(),
+            ..InstalledMod::default()
+        };
+        let mods = [
+            installed("A-Base", false, &[]),
+            installed("B-Usa", true, &["A-Base-1.0.0", "C-Sumiu-2.0.0"]),
+            installed("D-Parado", false, &["C-Sumiu-2.0.0"]),
+            installed("E-Certo", true, &["B-Usa-1.0.0"]),
+        ];
+        let broken = broken_dependencies(&mods, &mods[1]);
+        assert_eq!(broken.missing, ["C-Sumiu"]);
+        assert_eq!(broken.disabled, ["A-Base"]);
+        assert_eq!(broken_dependencies(&mods, &mods[2]), Broken::default(), "desligado não reclama");
+        assert_eq!(broken_dependencies(&mods, &mods[3]), Broken::default(), "o que ele pede está ligado");
     }
 
     #[test]
